@@ -1081,6 +1081,14 @@
                 try { existing.comment = guideTag; } catch (eGC) {}
                 try { existing.guideLayer = true; } catch (eG1) {}
                 try { existing.enabled = true; } catch (eGE) {}
+                try {
+                    var exW = (existing.width && existing.width > 0 && existing.width <= 250) ? existing.width : 0;
+                    var exH = (existing.height && existing.height > 0 && existing.height <= 250) ? existing.height : 0;
+                    var exAp = existing.property("Transform").property("Anchor Point");
+                    if (exAp) {
+                        exAp.setValue([exW * 0.5, exH * 0.5]);
+                    }
+                } catch (eExAp) {}
                 return existing;
             }
             // Migrate legacy shape guide layer to real Null Object at the exact same Position
@@ -1107,10 +1115,10 @@
         var apX = 0, apY = 0;
         var scVal = 100;
         try {
-            if (gLayer.width && gLayer.height && gLayer.width > 0 && gLayer.height > 0) {
+            if (gLayer.width && gLayer.height && gLayer.width > 0 && gLayer.width <= 250 && gLayer.height > 0 && gLayer.height <= 250) {
                 apX = gLayer.width * 0.5;
                 apY = gLayer.height * 0.5;
-                if (gLayer.width > 60) scVal = 45;
+                if (gLayer.width > 60) scVal = 38;
             }
         } catch (eNDim) {}
         gTr.property("Anchor Point").setValue([apX, apY]);

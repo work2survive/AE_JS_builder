@@ -2169,32 +2169,51 @@
                     layerEl.innerHTML = this.renderCompLayersHtml(layer.source, subTime, isStaticPreview, 0);
                 } else if (layer instanceof ShapeLayer) {
                     const svgContent = this.renderShapeContents(layer.contents, time, layer);
-                    const nullGizmoSvg = (layer.nullLayer && !svgContent)
-                        ? `
+                    let nullGizmoSvg = '';
+                    let guideGrabSvg = '';
+                    if (layer.nullLayer && !svgContent) {
+                        const nw = (layer.width && layer.width > 0 && layer.width <= 400) ? layer.width : 100;
+                        const nh = (layer.height && layer.height > 0 && layer.height <= 400) ? layer.height : 100;
+                        const rawAp = (layer.transform && layer.transform.anchorPoint)
+                            ? (layer.transform.anchorPoint.getValueAtTime(time) || [0, 0])
+                            : [0, 0];
+                        const rawSc = (layer.transform && layer.transform.scale)
+                            ? (layer.transform.scale.getValueAtTime(time) || [100, 100])
+                            : [100, 100];
+                        const apX = Number(rawAp[0]) || 0;
+                        const apY = Number(rawAp[1]) || 0;
+                        const scMag = Math.max(0.15, Math.min(4.0, (Math.abs(Number(rawSc[0]) || 100) + Math.abs(Number(rawSc[1]) || 100)) / 200));
+                        const hs = 4.5 / scMag;
+                        const hHalf = hs * 0.5;
+                        const chLen = 6.0 / scMag;
+                        const chStroke = 1.5 / scMag;
+                        const chR = 2.2 / scMag;
+                        const padHit = 18.0 / scMag;
+                        nullGizmoSvg = `
                             <g style="pointer-events: none;">
-                                <rect x="-18" y="-18" width="36" height="36" fill="rgba(239,68,68,0.08)" stroke="#ef4444" stroke-width="1.5"/>
-                                <rect x="-20" y="-20" width="4" height="4" fill="#ef4444"/>
-                                <rect x="-2" y="-20" width="4" height="4" fill="#ef4444"/>
-                                <rect x="16" y="-20" width="4" height="4" fill="#ef4444"/>
-                                <rect x="-20" y="-2" width="4" height="4" fill="#ef4444"/>
-                                <rect x="16" y="-2" width="4" height="4" fill="#ef4444"/>
-                                <rect x="-20" y="16" width="4" height="4" fill="#ef4444"/>
-                                <rect x="-2" y="16" width="4" height="4" fill="#ef4444"/>
-                                <rect x="16" y="16" width="4" height="4" fill="#ef4444"/>
-                                <line x1="-6" y1="0" x2="6" y2="0" stroke="#fbbf24" stroke-width="1.5"/>
-                                <line x1="0" y1="-6" x2="0" y2="6" stroke="#fbbf24" stroke-width="1.5"/>
-                                <circle cx="0" cy="0" r="2.2" fill="#fbbf24"/>
+                                <rect x="0" y="0" width="${nw}" height="${nh}" fill="rgba(239,68,68,0.08)" stroke="#ef4444" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+                                <rect x="${-hHalf}" y="${-hHalf}" width="${hs}" height="${hs}" fill="#ef4444"/>
+                                <rect x="${nw * 0.5 - hHalf}" y="${-hHalf}" width="${hs}" height="${hs}" fill="#ef4444"/>
+                                <rect x="${nw - hHalf}" y="${-hHalf}" width="${hs}" height="${hs}" fill="#ef4444"/>
+                                <rect x="${-hHalf}" y="${nh * 0.5 - hHalf}" width="${hs}" height="${hs}" fill="#ef4444"/>
+                                <rect x="${nw - hHalf}" y="${nh * 0.5 - hHalf}" width="${hs}" height="${hs}" fill="#ef4444"/>
+                                <rect x="${-hHalf}" y="${nh - hHalf}" width="${hs}" height="${hs}" fill="#ef4444"/>
+                                <rect x="${nw * 0.5 - hHalf}" y="${nh - hHalf}" width="${hs}" height="${hs}" fill="#ef4444"/>
+                                <rect x="${nw - hHalf}" y="${nh - hHalf}" width="${hs}" height="${hs}" fill="#ef4444"/>
+                                <line x1="${apX - chLen}" y1="${apY}" x2="${apX + chLen}" y2="${apY}" stroke="#fbbf24" stroke-width="${chStroke}"/>
+                                <line x1="${apX}" y1="${apY - chLen}" x2="${apX}" y2="${apY + chLen}" stroke="#fbbf24" stroke-width="${chStroke}"/>
+                                <circle cx="${apX}" cy="${apY}" r="${chR}" fill="#fbbf24"/>
                             </g>
-                        `
-                        : '';
-                    const guideGrabCircle = isInteractiveGizmo
-                        ? `<circle cx="0" cy="0" r="24" fill="rgba(0,0,0,0.001)" style="pointer-events: all; cursor: grab;"><title>Drag ${layer.nullLayer ? 'Null Object' : 'Guide Layer'} (${layer.name || 'Target'})</title></circle>`
-                        : '';
+                        `;
+                        guideGrabSvg = `<rect x="${-padHit}" y="${-padHit}" width="${nw + padHit * 2}" height="${nh + padHit * 2}" fill="rgba(0,0,0,0.001)" style="pointer-events: all; cursor: grab;"><title>Drag Null Object (${layer.name || 'Target'})</title></rect>`;
+                    } else if (isInteractiveGizmo) {
+                        guideGrabSvg = `<circle cx="0" cy="0" r="24" fill="rgba(0,0,0,0.001)" style="pointer-events: all; cursor: grab;"><title>Drag Guide Layer (${layer.name || 'Target'})</title></circle>`;
+                    }
                     layerEl.innerHTML = `
                         <svg class="ae-layer-svg" style="overflow: visible;">
                             ${svgContent}
                             ${nullGizmoSvg}
-                            ${guideGrabCircle}
+                            ${guideGrabSvg}
                         </svg>
                     `;
                 } else if (typeof TextLayer !== 'undefined' && layer instanceof TextLayer) {

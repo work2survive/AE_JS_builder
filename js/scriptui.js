@@ -59,6 +59,10 @@
                     this.domElement.style.pointerEvents = this._enabled ? 'auto' : 'none';
                 }
             }
+            if (this.wrapperElement && this.wrapperElement !== this.domElement) {
+                this.wrapperElement.style.opacity = this._enabled ? '' : '0.35';
+                this.wrapperElement.style.pointerEvents = this._enabled ? '' : 'none';
+            }
             if (this.children && this.children.length > 0) {
                 for (let i = 0; i < this.children.length; i++) {
                     this.children[i].enabled = this._enabled;
@@ -72,8 +76,9 @@
 
         set visible(val) {
             this._visible = Boolean(val);
-            if (this.domElement) {
-                this.domElement.style.display = this._visible ? '' : 'none';
+            const targetEl = this.wrapperElement || this.domElement;
+            if (targetEl) {
+                targetEl.style.display = this._visible ? '' : 'none';
             }
         }
 
@@ -724,6 +729,7 @@
             };
 
             container.appendChild(slider);
+            this.wrapperElement = container;
             this.domElement = slider;
             return container;
         }
@@ -776,6 +782,7 @@
 
             label.appendChild(chk);
             label.appendChild(textSpan);
+            this.wrapperElement = label;
             this.domElement = chk;
             return label;
         }
@@ -836,6 +843,7 @@
 
             label.appendChild(radio);
             label.appendChild(textSpan);
+            this.wrapperElement = label;
             this.domElement = radio;
             return label;
         }

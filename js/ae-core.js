@@ -2882,6 +2882,10 @@
             const count = this.length + 1;
             const layer = new ShapeLayer('Null ' + count, this.comp);
             layer.nullLayer = true;
+            layer.width = 100;
+            layer.height = 100;
+            layer.colorLabel = '#ef4444';
+            layer.transform.anchorPoint.setValue([0, 0, 0]);
             layer.transform.position.setValue([this.comp.width / 2, this.comp.height / 2, 0]);
             this.unshift(layer);
             this._notify();
