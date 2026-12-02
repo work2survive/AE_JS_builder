@@ -3621,62 +3621,27 @@
         var isSplicedTail = (tailStyle === "triangle" || tailStyle === "curved_triangle" || tailStyle === "lightning");
         var useTargetMode = (cfg.tailPlacementMode === "target" && tailStyle !== "none" && targetLocalPt && targetLocalPt.length >= 2);
 
-        var startPct = cfg.tailStart;
-        var endPct   = cfg.tailEnd;
-        if (cfg.tailPosition !== undefined && cfg.tailStartWidth !== undefined) {
-            var posP = clampNum(cfg.tailPosition, 0, 100, 56);
-            var widP = clampNum(cfg.tailStartWidth, 0.1, 4.0, 2.5);
-            startPct = ((posP - widP * 0.5) % 100 + 100) % 100;
-            endPct   = ((posP + widP * 0.5) % 100 + 100) % 100;
-        }
+        var paddedBoxW = Math.max(40, (textW || 160) + (cfg.padX || 0) * 2.0);
+        var paddedBoxH = Math.max(30, (textH || 60) + (cfg.padY || 0) * 2.0);
+        var minBoxDim  = Math.min(paddedBoxW, paddedBoxH);
+        var refPerimPx = Math.max(600, Math.min(1300, 2.0 * (paddedBoxW + paddedBoxH)));
+        var widSlider  = clampNum(cfg.tailStartWidth !== undefined ? cfg.tailStartWidth : 2.5, 0.1, 4.0, 2.5);
+        var targetTailWidthPx = Math.max(1.2, Math.min(minBoxDim * 0.65, (widSlider / 100.0) * refPerimPx));
+        var maxTailChordPx    = Math.min(minBoxDim * 0.80, targetTailWidthPx * 1.55);
 
         var offFrac = (cfg.tailOffset || 0) / 360.0;
-        var uA = (((startPct / 100.0) + offFrac) % 1 + 1) % 1;
-        var uB = (((endPct / 100.0) + offFrac) % 1 + 1) % 1;
-        var span = ((uB - uA) % 1 + 1) % 1;
-
-        // Always take the minor perimeter arc so the tail base never swallows the balloon
-        if (span > 0.5) {
-            var tmp = uA; uA = uB; uB = tmp;
-            span = 1.0 - span;
-        }
-        var uMid = (uA + span * 0.5) % 1;
+        var posCenterPct = (cfg.tailPosition !== undefined)
+            ? clampNum(cfg.tailPosition, 0, 100, 56)
+            : (((cfg.tailStart || 54.75) + (cfg.tailEnd || 57.25)) * 0.5);
+        var uMid = (((posCenterPct / 100.0) + offFrac) % 1 + 1) % 1;
 
         var closestU = uMid;
         if (useTargetMode) {
             closestU = findClosestPerimeterU(refPerimeterSegs, targetLocalPt);
             uMid = (((closestU + offFrac) % 1) + 1) % 1;
-            span = clampNum(cfg.tailStartWidth, 0.1, 4.0, 2.5) / 100.0;
-            uA = ((uMid - span * 0.5) % 1 + 1) % 1;
-            uB = (uMid + span * 0.5) % 1;
         }
 
-        if (isSplicedTail) {
-            if (span < 0.001) {
-                span = 0.001;
-                uA = ((uMid - span * 0.5) % 1 + 1) % 1;
-                uB = (uMid + span * 0.5) % 1;
-            } else if (span > 0.04) {
-                span = 0.04;
-                uA = ((uMid - span * 0.5) % 1 + 1) % 1;
-                uB = (uMid + span * 0.5) % 1;
-            }
-        }
-
-        // Priority 2 for Cloud / Explosion: now that tail insert points (uA, uB, uMid) are fixed
-        // on the base perimeter, divide ONLY the remaining perimeter space into puffs or spikes.
-        var prebuiltOpenChain = null;
-        if (isTailFirstGeom) {
-            if (isSplicedTail) {
-                prebuiltOpenChain = buildCloudOrExplosionSegments(basePerimeterSegs, cfg, uB, 1.0 - span);
-                segs = prebuiltOpenChain;
-            } else if (tailStyle === "line" || tailStyle === "clouds") {
-                segs = buildCloudOrExplosionSegments(basePerimeterSegs, cfg, uMid, 1.0);
-            } else {
-                segs = buildCloudOrExplosionSegments(basePerimeterSegs, cfg, 0.0, 1.0);
-            }
-        }
-
+        // Step 1: Compute exact tail origin midpoint & tip FIRST so tail direction is known before solving base width
         var midEval = evaluatePerimeterAtU(refPerimeterSegs, uMid);
         var pMid = midEval.point;
         var nOut = midEval.normal;
@@ -3698,12 +3663,14 @@
                 tailLen = 18.0;
             }
         } else {
-            // Blend outward perimeter normal with radial vector from center for smooth comic direction
-            var rLen = Math.sqrt(pMid[0] * pMid[0] + pMid[1] * pMid[1]) || 1;
-            var rx = pMid[0] / rLen;
-            var ry = pMid[1] / rLen;
-            var dirX = nOut[0] * 0.45 + rx * 0.55;
-            var dirY = nOut[1] * 0.45 + ry * 0.55;
+            // Blend outward perimeter normal with aspect-normalized radial vector so wide boxes never skew tails sideways
+            var arX = pMid[0] / Math.max(20, paddedBoxW * 0.5);
+            var arY = pMid[1] / Math.max(15, paddedBoxH * 0.5);
+            var rLen = Math.sqrt(arX * arX + arY * arY) || 1;
+            var rx = arX / rLen;
+            var ry = arY / rLen;
+            var dirX = nOut[0] * 0.68 + rx * 0.32;
+            var dirY = nOut[1] * 0.68 + ry * 0.32;
             var dirMag = Math.sqrt(dirX * dirX + dirY * dirY) || 1;
             var baseOutAng = Math.atan2(dirY / dirMag, dirX / dirMag);
             var tipAng = baseOutAng + ((cfg.tailAngle || 0) * Math.PI / 180.0);
@@ -3712,6 +3679,55 @@
                 pMid[0] + tailLen * Math.cos(tipAng),
                 pMid[1] + tailLen * Math.sin(tipAng)
             ];
+        }
+
+        // Step 2: Solve for [uA, uB] around uMid via binary search so actual visual tail start width === targetTailWidthPx
+        // across all shapes, corners, Wobbly waves, and slant angles!
+        var span = widSlider / 100.0;
+        var uA = ((uMid - span * 0.5) % 1 + 1) % 1;
+        var uB = (uMid + span * 0.5) % 1;
+
+        if (isSplicedTail) {
+            var hLo = 0.0004;
+            var hHi = 0.18;
+            for (var bs = 0; bs < 12; bs++) {
+                var hMid = (hLo + hHi) * 0.5;
+                var pt1 = evaluatePerimeterAtU(refPerimeterSegs, uMid - hMid).point;
+                var pt2 = evaluatePerimeterAtU(refPerimeterSegs, uMid + hMid).point;
+                var chX = pt2[0] - pt1[0];
+                var chY = pt2[1] - pt1[1];
+                var chordW = Math.sqrt(chX * chX + chY * chY);
+                var cmX = (pt1[0] + pt2[0]) * 0.5;
+                var cmY = (pt1[1] + pt2[1]) * 0.5;
+                var tvX = pTip[0] - cmX;
+                var tvY = pTip[1] - cmY;
+                var tvL = Math.sqrt(tvX * tvX + tvY * tvY) || 1;
+                var perpW = Math.abs(chX * (tvY / tvL) - chY * (tvX / tvL));
+                var effW  = Math.max(perpW, chordW * 0.65);
+                if (effW < targetTailWidthPx && chordW < maxTailChordPx) {
+                    hLo = hMid;
+                } else {
+                    hHi = hMid;
+                }
+            }
+            var solvedHalf = (hLo + hHi) * 0.5;
+            span = solvedHalf * 2.0;
+            uA = ((uMid - solvedHalf) % 1 + 1) % 1;
+            uB = (uMid + solvedHalf) % 1;
+        }
+
+        // Priority 2 for Cloud / Explosion: now that tail insert points (uA, uB, uMid) are fixed
+        // on the base perimeter, divide ONLY the remaining perimeter space into puffs or spikes.
+        var prebuiltOpenChain = null;
+        if (isTailFirstGeom) {
+            if (isSplicedTail) {
+                prebuiltOpenChain = buildCloudOrExplosionSegments(basePerimeterSegs, cfg, uB, 1.0 - span);
+                segs = prebuiltOpenChain;
+            } else if (tailStyle === "line" || tailStyle === "clouds") {
+                segs = buildCloudOrExplosionSegments(basePerimeterSegs, cfg, uMid, 1.0);
+            } else {
+                segs = buildCloudOrExplosionSegments(basePerimeterSegs, cfg, 0.0, 1.0);
+            }
         }
 
         var bodyShape = null;
@@ -3790,37 +3806,29 @@
                     outT.push([0, 0]);
 
                 } else if (tailStyle === "curved_triangle") {
-                    // Curved Triangle (comic swooping horn): non-self-intersecting cubic Bézier spine + tapering half-width
+                    // Curved Triangle (comic swooping horn): deterministic bow direction strictly controlled by Tail Curve (-100%..+100%)
                     var cMid = [(b1[0] + b2[0]) * 0.5, (b1[1] + b2[1]) * 0.5];
                     var cvx = pTip[0] - cMid[0];
                     var cvy = pTip[1] - cMid[1];
                     var cLen = Math.sqrt(cvx * cvx + cvy * cvy) || 1;
                     var ux = cvx / cLen;
                     var uy = cvy / cLen;
-                    var perpX = -uy;
-                    var perpY = ux;
+                    // Deterministic clockwise perpendicular [-uy, ux]: never flips sign across slant or perimeter quadrants!
+                    var bxDir = -uy;
+                    var byDir = ux;
 
-                    // Clockwise base chord from b1 -> b2 gives outward base normal N = [Ty, -Tx]
                     var tbx = b2[0] - b1[0];
                     var tby = b2[1] - b1[1];
                     var tbLen = Math.sqrt(tbx * tbx + tby * tby) || 1;
-                    var baseHalfW = Math.max(1.0, tbLen * 0.5);
-                    var bnx = tby / tbLen;
-                    var bny = -tbx / tbLen;
-
-                    // Natural bow exits along outward normal N and sweeps smoothly into pTip
-                    var dotNP = bnx * perpX + bny * perpY;
-                    var bowSign = (Math.abs(dotNP) > 0.05) ? (dotNP >= 0 ? 1 : -1) : 1;
-                    var bxDir = perpX * bowSign;
-                    var byDir = perpY * bowSign;
+                    var perpProjHalfW = 0.5 * Math.abs(tbx * uy - tby * ux);
+                    var baseHalfW = Math.max(1.0, Math.min(tbLen * 0.5, Math.max(tbLen * 0.22, perpProjHalfW)));
 
                     var curveFrac = clampNum(cfg.tailCurve !== undefined ? cfg.tailCurve : 45, -100, 100, 45) / 100.0;
                     var bowDist = cLen * 0.44 * curveFrac;
 
-                    var sc1 = [cMid[0] + cvx * 0.30 + bxDir * (bowDist * 0.95), cMid[1] + cvy * 0.30 + byDir * (bowDist * 0.95)];
-                    var sc2 = [cMid[0] + cvx * 0.68 + bxDir * (bowDist * 0.72), cMid[1] + cvy * 0.68 + byDir * (bowDist * 0.72)];
+                    var sc1 = [cMid[0] + cvx * 0.32 + bxDir * (bowDist * 0.95), cMid[1] + cvy * 0.32 + byDir * (bowDist * 0.95)];
+                    var sc2 = [cMid[0] + cvx * 0.68 + bxDir * (bowDist * 0.65), cMid[1] + cvy * 0.68 + byDir * (bowDist * 0.65)];
 
-                    // Spine tangents rotated -90 deg point toward b1 (side 1), +90 deg toward b2 (side 2)
                     var d1x = sc2[0] - cMid[0];
                     var d1y = sc2[1] - cMid[1];
                     var d1Len = Math.sqrt(d1x * d1x + d1y * d1y) || 1;
@@ -3833,7 +3841,12 @@
                     var n2x = d2y / d2Len;
                     var n2y = -d2x / d2Len;
 
-                    var cw1 = baseHalfW * 0.58;
+                    // Ensure Side 1 stays aligned with b1 and Side 2 with b2 even under extreme Offset
+                    var sideSign = ((b1[0] - b2[0]) * n1x + (b1[1] - b2[1]) * n1y >= 0) ? 1 : -1;
+                    n1x *= sideSign; n1y *= sideSign;
+                    n2x *= sideSign; n2y *= sideSign;
+
+                    var cw1 = baseHalfW * 0.60;
                     var cw2 = baseHalfW * 0.22;
 
                     var c1Side1 = [sc1[0] + n1x * cw1, sc1[1] + n1y * cw1];
@@ -3933,6 +3946,8 @@
             uA: uA,
             uB: uB,
             uMid: uMid,
+            targetTailWidthPx: targetTailWidthPx,
+            maxTailChordPx: maxTailChordPx,
             bounds: {
                 minX: minX - margin,
                 maxX: maxX + margin,
@@ -4500,7 +4515,9 @@
                 '} catch (eTG) {}\n';
         }
 
-        var widFrac   = Math.round((clampNum(cfg.tailStartWidth, 0.1, 4.0, 2.5) / 100.0) * 10000) / 10000;
+        var widSliderExpr = clampNum(cfg.tailStartWidth !== undefined ? cfg.tailStartWidth : 2.5, 0.1, 4.0, 2.5);
+        var targetWPx = Math.round(((geoResult.targetTailWidthPx !== undefined) ? geoResult.targetTailWidthPx : (widSliderExpr * 9.5)) * 100) / 100;
+        var maxChordExpr = Math.round(((geoResult.maxTailChordPx !== undefined) ? geoResult.maxTailChordPx : (targetWPx * 1.55)) * 100) / 100;
         var offFrac   = Math.round(((cfg.tailOffset || 0) / 360.0) * 100000) / 100000;
         var curveFrac = Math.round((clampNum(cfg.tailCurve !== undefined ? cfg.tailCurve : 45, -100, 100, 45) / 100.0) * 1000) / 1000;
         var tStyle    = cfg.tailStyle || "triangle";
@@ -4510,6 +4527,9 @@
             'var S = ' + serializeSegsCompact(segs) + ';\n' +
             'var P = ' + serializePerimeterSamplesCompact(segs, 120) + ';\n' +
             'function evalS(sg, t) {\n' +
+            '    if (Math.abs(sg[2]) < 1e-4 && Math.abs(sg[3]) < 1e-4 && Math.abs(sg[4]) < 1e-4 && Math.abs(sg[5]) < 1e-4) {\n' +
+            '        return [sg[0] + (sg[6] - sg[0]) * t, sg[1] + (sg[7] - sg[1]) * t];\n' +
+            '    }\n' +
             '    var mt = 1.0 - t, ax = sg[0], ay = sg[1], bx = ax + sg[2], by = ay + sg[3], dx = sg[6], dy = sg[7], cx = dx + sg[4], cy = dy + sg[5];\n' +
             '    return [mt*mt*mt*ax + 3*mt*mt*t*bx + 3*mt*t*t*cx + t*t*t*dx, mt*mt*mt*ay + 3*mt*mt*t*by + 3*mt*t*t*cy + t*t*t*dy];\n' +
             '}\n' +
@@ -4557,7 +4577,21 @@
             'var dotC = vxC * cEv.n[0] + vyC * cEv.n[1];\n' +
             'var pTip = (dotC > 1.0 && dC > 2.0) ? [T[0], T[1]] : [pMid[0] + nOut[0] * 18.0, pMid[1] + nOut[1] * 18.0];\n' +
             'var dxT = pTip[0] - pMid[0], dyT = pTip[1] - pMid[1];\n' +
-            'var tLen = Math.max(4.0, Math.sqrt(dxT*dxT + dyT*dyT));\n';
+            'var tLen = Math.max(4.0, Math.sqrt(dxT*dxT + dyT*dyT));\n' +
+            'function solveSpanW(twPx, mxPx) {\n' +
+            '    var lo = 0.0004, hi = 0.18, bi;\n' +
+            '    for (bi = 0; bi < 10; bi++) {\n' +
+            '        var md = (lo + hi) * 0.5;\n' +
+            '        var q1 = evalU(uOrig - md).pt, q2 = evalU(uOrig + md).pt;\n' +
+            '        var cxW = q2[0] - q1[0], cyW = q2[1] - q1[1];\n' +
+            '        var cW = Math.sqrt(cxW*cxW + cyW*cyW);\n' +
+            '        var tvx = pTip[0] - (q1[0] + q2[0]) * 0.5, tvy = pTip[1] - (q1[1] + q2[1]) * 0.5;\n' +
+            '        var tvL = Math.sqrt(tvx*tvx + tvy*tvy) || 1;\n' +
+            '        var pW = Math.abs(cxW * (tvy / tvL) - cyW * (tvx / tvL));\n' +
+            '        if (Math.max(pW, cW * 0.65) < twPx && cW < mxPx) lo = md; else hi = md;\n' +
+            '    }\n' +
+            '    return (lo + hi);\n' +
+            '}\n';
 
         if (role === "line") {
             return (
@@ -4597,22 +4631,22 @@
                     'var cMid = [(b1[0] + b2[0]) * 0.5, (b1[1] + b2[1]) * 0.5];\n' +
                     'var cvx = pTip[0] - cMid[0], cvy = pTip[1] - cMid[1];\n' +
                     'var cLen = Math.sqrt(cvx*cvx + cvy*cvy) || 1;\n' +
-                    'var perpX = -cvy / cLen, perpY = cvx / cLen;\n' +
+                    'var uxC = cvx / cLen, uyC = cvy / cLen;\n' +
+                    'var bxD = -uyC, byD = uxC;\n' +
                     'var tbx = b2[0] - b1[0], tby = b2[1] - b1[1];\n' +
                     'var tbLen = Math.sqrt(tbx*tbx + tby*tby) || 1;\n' +
-                    'var baseHW = Math.max(1.0, tbLen * 0.5);\n' +
-                    'var bnx = tby / tbLen, bny = -tbx / tbLen;\n' +
-                    'var dotNP = bnx * perpX + bny * perpY;\n' +
-                    'var bowSign = (Math.abs(dotNP) > 0.05) ? (dotNP >= 0 ? 1 : -1) : 1;\n' +
-                    'var bxD = perpX * bowSign, byD = perpY * bowSign;\n' +
+                    'var pProjHW = 0.5 * Math.abs(tbx * uyC - tby * uxC);\n' +
+                    'var baseHW = Math.max(1.0, Math.min(tbLen * 0.5, Math.max(tbLen * 0.22, pProjHW)));\n' +
                     'var bowD = cLen * 0.44 * ' + curveFrac + ';\n' +
-                    'var sc1 = [cMid[0] + cvx * 0.30 + bxD * (bowD * 0.95), cMid[1] + cvy * 0.30 + byD * (bowD * 0.95)];\n' +
-                    'var sc2 = [cMid[0] + cvx * 0.68 + bxD * (bowD * 0.72), cMid[1] + cvy * 0.68 + byD * (bowD * 0.72)];\n' +
+                    'var sc1 = [cMid[0] + cvx * 0.32 + bxD * (bowD * 0.95), cMid[1] + cvy * 0.32 + byD * (bowD * 0.95)];\n' +
+                    'var sc2 = [cMid[0] + cvx * 0.68 + bxD * (bowD * 0.65), cMid[1] + cvy * 0.68 + byD * (bowD * 0.65)];\n' +
                     'var d1x = sc2[0] - cMid[0], d1y = sc2[1] - cMid[1], d1L = Math.sqrt(d1x*d1x + d1y*d1y) || 1;\n' +
                     'var n1x = d1y / d1L, n1y = -d1x / d1L;\n' +
                     'var d2x = pTip[0] - sc1[0], d2y = pTip[1] - sc1[1], d2L = Math.sqrt(d2x*d2x + d2y*d2y) || 1;\n' +
                     'var n2x = d2y / d2L, n2y = -d2x / d2L;\n' +
-                    'var cw1 = baseHW * 0.58, cw2 = baseHW * 0.22;\n' +
+                    'var sSgn = ((b1[0] - b2[0]) * n1x + (b1[1] - b2[1]) * n1y >= 0) ? 1 : -1;\n' +
+                    'n1x *= sSgn; n1y *= sSgn; n2x *= sSgn; n2y *= sSgn;\n' +
+                    'var cw1 = baseHW * 0.60, cw2 = baseHW * 0.22;\n' +
                     'O0[V0.length - 1] = [sc1[0] + n1x * cw1 - b1[0], sc1[1] + n1y * cw1 - b1[1]];\n' +
                     'V0.push(pTip);\n' +
                     'I0.push([sc2[0] + n2x * cw2 - pTip[0], sc2[1] + n2y * cw2 - pTip[1]]);\n' +
@@ -4718,7 +4752,7 @@
             return (
                 solverHeader +
                 'var W = [' + wParts.join(",") + '], N = W.length;\n' +
-                'var spW = ' + (isSplicedRole ? ('clamp(' + widFrac + ', 0.001, 0.04)') : '0.0') + ';\n' +
+                'var spW = ' + (isSplicedRole ? ('solveSpanW(' + targetWPx + ',' + maxChordExpr + ')') : '0.0') + ';\n' +
                 'var sU = ' + (isSplicedRole ? '((uOrig + spW * 0.5) % 1)' : 'uOrig') + ';\n' +
                 'var rSpan = 1.0 - spW;\n' +
                 'var sumW = 0, ii, it;\n' +
@@ -4759,6 +4793,10 @@
         return (
             solverHeader +
             'function splitSeg(sg, t) {\n' +
+            '    if (Math.abs(sg[2]) < 1e-4 && Math.abs(sg[3]) < 1e-4 && Math.abs(sg[4]) < 1e-4 && Math.abs(sg[5]) < 1e-4) {\n' +
+            '        var mx = sg[0] + (sg[6] - sg[0]) * t, my = sg[1] + (sg[7] - sg[1]) * t;\n' +
+            '        return { L: [sg[0], sg[1], 0, 0, 0, 0, mx, my], R: [mx, my, 0, 0, 0, 0, sg[6], sg[7]] };\n' +
+            '    }\n' +
             '    var ax = sg[0], ay = sg[1], bx = ax + sg[2], by = ay + sg[3], dx = sg[6], dy = sg[7], cx = dx + sg[4], cy = dy + sg[5];\n' +
             '    var q0x = ax + (bx - ax)*t, q0y = ay + (by - ay)*t;\n' +
             '    var q1x = bx + (cx - bx)*t, q1y = by + (cy - by)*t;\n' +
@@ -4792,7 +4830,7 @@
             '    }\n' +
             '    return out;\n' +
             '}\n' +
-            'var spW = clamp(' + widFrac + ', 0.001, 0.04);\n' +
+            'var spW = solveSpanW(' + targetWPx + ',' + maxChordExpr + ');\n' +
             'var uA = ((uOrig - spW * 0.5) % 1 + 1) % 1;\n' +
             'var uB = (uOrig + spW * 0.5) % 1;\n' +
             'var ch = (uB < uA) ? subLin(uB, uA) : subLin(uB, 1.0).concat(subLin(0.0, uA));\n' +
@@ -7097,9 +7135,7 @@
                             var pLen = Math.sqrt(pdx * pdx + pdy * pdy) || 1;
                             var ppx = -pdy / pLen;
                             var ppy = pdx / pLen;
-                            var pDot = mEv.normal[0] * ppx + mEv.normal[1] * ppy;
-                            var pSign = (Math.abs(pDot) > 0.05) ? (pDot >= 0 ? 1 : -1) : 1;
-                            var pBow = (cfg.tailCurve / 100.0) * 8.5 * pSign;
+                            var pBow = (cfg.tailCurve / 100.0) * 8.5;
                             var qx = ((mxNum + txNum) * 0.5 + ppx * pBow).toFixed(1);
                             var qy = ((myNum + tyNum) * 0.5 + ppy * pBow).toFixed(1);
                             pointerLineSvg = '<path d="M ' + mx + ' ' + my + ' Q ' + qx + ' ' + qy + ' ' + tx + ' ' + ty + '" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>';
