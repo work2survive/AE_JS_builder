@@ -800,11 +800,40 @@ body.body-viewport-panning {
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
+    container-type: inline-size;
+    container-name: scriptui-win;
     transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .scriptui-window-container:not(.scriptui-floating) {
     max-width: 100%;
+}
+
+/* Responsive 2-column slider grid when ScriptUI window width >= 430px */
+@container scriptui-win (min-width: 430px) {
+    .scriptui-has-slider-grid {
+        flex-direction: row !important;
+        flex-wrap: wrap !important;
+        align-items: center !important;
+        column-gap: 10px !important;
+    }
+
+    .scriptui-has-slider-grid > *:not(legend) {
+        flex: 0 0 100%;
+        width: 100%;
+        max-width: 100%;
+    }
+
+    .scriptui-has-slider-grid > .scriptui-auto-2col-item {
+        flex: 1 1 calc(50% - 6px) !important;
+        width: calc(50% - 6px) !important;
+        max-width: 100% !important;
+    }
+
+    .scriptui-has-slider-grid > .scriptui-auto-2col-item > .scriptui-statictext:first-child {
+        max-width: 92px;
+        flex-shrink: 1 !important;
+    }
 }
 
 /* Focused Panel: Blue Outline (Matches image_4.png, image_5.png, image_6.png) */

@@ -176,7 +176,20 @@
             };
         }
 
-        // 3. Solid or Stated Layer Width/Height
+        // 3. Shape Layer Stated Vector Bounds (must precede layer.width/height since AE ShapeLayer.width === comp.width)
+        if (!layer._isSolid && !layer.nullLayer) {
+            try {
+                var contents = layer.property("Contents") || layer.property("ADBE Root Vectors Group");
+                if (contents && contents.numProperties > 0) {
+                    var sb = scanShapeGroupBounds(contents, 0);
+                    if (sb && (sb.width > 0 || sb.height > 0)) {
+                        return sb;
+                    }
+                }
+            } catch (eShp) {}
+        }
+
+        // 4. Solid, Null, or Stated Layer Width/Height
         if (typeof layer.width === "number" && typeof layer.height === "number" && layer.width > 0 && layer.height > 0) {
             return {
                 left: 0,
@@ -186,50 +199,78 @@
             };
         }
 
-        // 4. Shape Layer Stated Rectangle Size
-        try {
-            var contents = layer.property("Contents") || layer.property("ADBE Root Vectors Group");
-            if (contents && contents.numProperties > 0) {
-                for (var i = 1; i <= contents.numProperties; i++) {
-                    var grp = contents.property(i);
-                    var gContents = grp.property ? (grp.property("Contents") || grp) : null;
-                    if (gContents) {
-                        for (var j = 1; j <= gContents.numProperties; j++) {
-                            var p = gContents.property(j);
-                            if (p && (p.matchName === "ADBE Vector Shape - Rect" || p.name === "Rectangle Path 1")) {
-                                var szP = p.property("Size") || p.property("ADBE Vector Rect Size");
-                                if (szP && szP.value) {
-                                    return {
-                                        left: -szP.value[0] / 2,
-                                        top: -szP.value[1] / 2,
-                                        width: szP.value[0],
-                                        height: szP.value[1]
-                                    };
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (eShp) {}
-
         // 5. Fallback to sourceRectAtTime
         return getLayerSourceRectBounds(layer, 0);
     }
 
     /**
-     * Recursively computes the combined bounding box of vector shapes in a shape group
+     * Recursively computes the combined bounding box of vector shapes in a shape group,
+     * applying nested ADBE Vector Transform Group (Position, Rotation, Scale, Anchor Point).
      */
     function scanShapeGroupBounds(grp, t) {
         if (!grp || typeof grp.numProperties !== "number") return null;
         var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         var found = false;
 
-        function traverse(cur) {
+        function mul2D(m1, m2) {
+            return [
+                m1[0] * m2[0] + m1[2] * m2[1],
+                m1[1] * m2[0] + m1[3] * m2[1],
+                m1[0] * m2[2] + m1[2] * m2[3],
+                m1[1] * m2[2] + m1[3] * m2[3],
+                m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+                m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+            ];
+        }
+
+        function includePt(m, x, y) {
+            var tx = m[0] * x + m[2] * y + m[4];
+            var ty = m[1] * x + m[3] * y + m[5];
+            if (tx < minX) minX = tx;
+            if (tx > maxX) maxX = tx;
+            if (ty < minY) minY = ty;
+            if (ty > maxY) maxY = ty;
+            found = true;
+        }
+
+        function buildVecGroupMat(tr) {
+            if (!tr) return [1, 0, 0, 1, 0, 0];
+            var apP = tr.property("ADBE Vector Anchor") || tr.property("ADBE Vector Anchor Point") || tr.property("Anchor Point");
+            var posP = tr.property("ADBE Vector Position") || tr.property("Position");
+            var scP = tr.property("ADBE Vector Scale") || tr.property("Scale");
+            var rotP = tr.property("ADBE Vector Rotation") || tr.property("Rotation");
+
+            var ap = (apP && apP.value) ? apP.value : [0, 0];
+            var pos = (posP && posP.value) ? posP.value : [0, 0];
+            var sc = (scP && scP.value) ? scP.value : [100, 100];
+            var rot = (rotP && typeof rotP.value === "number") ? rotP.value : 0;
+
+            var px = pos[0] || 0, py = pos[1] || 0;
+            var ax = ap[0] || 0, ay = ap[1] || 0;
+            var sx = (sc[0] !== undefined ? sc[0] : 100) / 100;
+            var sy = (sc[1] !== undefined ? sc[1] : 100) / 100;
+
+            // T(pos) * R(rot) * S(sx, sy) * T(-anchor)
+            var m = [1, 0, 0, 1, px, py];
+            if (Math.abs(rot) > 0.0001) {
+                var rad = rot * (Math.PI / 180);
+                var c = Math.cos(rad), s = Math.sin(rad);
+                m = mul2D(m, [c, s, -s, c, 0, 0]);
+            }
+            if (sx !== 1 || sy !== 1) {
+                m = mul2D(m, [sx, 0, 0, sy, 0, 0]);
+            }
+            if (ax !== 0 || ay !== 0) {
+                m = mul2D(m, [1, 0, 0, 1, -ax, -ay]);
+            }
+            return m;
+        }
+
+        function traverse(cur, curMat) {
             if (!cur || !cur.numProperties) return;
             for (var i = 1; i <= cur.numProperties; i++) {
                 var prop = cur.property(i);
-                if (!prop) continue;
+                if (!prop || prop.enabled === false) continue;
                 var mn = prop.matchName || "";
 
                 if (mn === "ADBE Vector Shape - Rect") {
@@ -238,35 +279,62 @@
                     var sz = szP ? szP.value : [100, 100];
                     var pos = posP ? posP.value : [0, 0];
                     var hw = sz[0] / 2, hh = sz[1] / 2;
-                    minX = Math.min(minX, pos[0] - hw); maxX = Math.max(maxX, pos[0] + hw);
-                    minY = Math.min(minY, pos[1] - hh); maxY = Math.max(maxY, pos[1] + hh);
-                    found = true;
+                    includePt(curMat, pos[0] - hw, pos[1] - hh);
+                    includePt(curMat, pos[0] + hw, pos[1] - hh);
+                    includePt(curMat, pos[0] + hw, pos[1] + hh);
+                    includePt(curMat, pos[0] - hw, pos[1] + hh);
                 } else if (mn === "ADBE Vector Shape - Ellipse") {
                     var eSzP = prop.property("ADBE Vector Ellipse Size") || prop.property("Size");
                     var ePosP = prop.property("ADBE Vector Ellipse Position") || prop.property("Position");
                     var eSz = eSzP ? eSzP.value : [100, 100];
                     var ePos = ePosP ? ePosP.value : [0, 0];
                     var ehw = eSz[0] / 2, ehh = eSz[1] / 2;
-                    minX = Math.min(minX, ePos[0] - ehw); maxX = Math.max(maxX, ePos[0] + ehw);
-                    minY = Math.min(minY, ePos[1] - ehh); maxY = Math.max(maxY, ePos[1] + ehh);
-                    found = true;
+                    includePt(curMat, ePos[0] - ehw, ePos[1] - ehh);
+                    includePt(curMat, ePos[0] + ehw, ePos[1] - ehh);
+                    includePt(curMat, ePos[0] + ehw, ePos[1] + ehh);
+                    includePt(curMat, ePos[0] - ehw, ePos[1] + ehh);
                 } else if (mn === "ADBE Vector Shape - Group") {
                     var pathP = prop.property("ADBE Vector Shape") || prop.property("Path");
                     if (pathP && pathP.value && pathP.value.vertices) {
-                        var verts = pathP.value.vertices;
-                        for (var v = 0; v < verts.length; v++) {
-                            minX = Math.min(minX, verts[v][0]); maxX = Math.max(maxX, verts[v][0]);
-                            minY = Math.min(minY, verts[v][1]); maxY = Math.max(maxY, verts[v][1]);
-                            found = true;
+                        var shp = pathP.value;
+                        var verts = shp.vertices;
+                        var inT = shp.inTangents || [];
+                        var outT = shp.outTangents || [];
+                        var n = verts.length;
+                        for (var v = 0; v < n; v++) {
+                            includePt(curMat, verts[v][0], verts[v][1]);
+                        }
+                        var segs = (shp.closed && n > 1) ? n : Math.max(0, n - 1);
+                        for (var s = 0; s < segs; s++) {
+                            var v0 = verts[s], v1 = verts[(s + 1) % n];
+                            var o0 = outT[s] || [0, 0], i1 = inT[(s + 1) % n] || [0, 0];
+                            if (o0[0] || o0[1] || i1[0] || i1[1]) {
+                                var p1x = v0[0] + o0[0], p1y = v0[1] + o0[1];
+                                var p2x = v1[0] + i1[0], p2y = v1[1] + i1[1];
+                                for (var step = 1; step < 12; step++) {
+                                    var u = step / 12, mu = 1 - u;
+                                    var b0 = mu * mu * mu, b1 = 3 * mu * mu * u, b2 = 3 * mu * u * u, b3 = u * u * u;
+                                    includePt(
+                                        curMat,
+                                        b0 * v0[0] + b1 * p1x + b2 * p2x + b3 * v1[0],
+                                        b0 * v0[1] + b1 * p1y + b2 * p2y + b3 * v1[1]
+                                    );
+                                }
+                            }
                         }
                     }
-                } else if (prop.numProperties > 0) {
-                    traverse(prop);
+                } else if (mn === "ADBE Vector Group") {
+                    var subC = prop.property("ADBE Vectors Group") || prop.property("Contents");
+                    var subTr = prop.property("ADBE Vector Transform Group") || prop.property("Transform");
+                    var nextMat = subTr ? mul2D(curMat, buildVecGroupMat(subTr)) : curMat;
+                    if (subC) traverse(subC, nextMat);
+                } else if (mn !== "ADBE Vector Transform Group" && prop.numProperties > 0) {
+                    traverse(prop, curMat);
                 }
             }
         }
 
-        traverse(grp);
+        traverse(grp, [1, 0, 0, 1, 0, 0]);
         if (!found) return null;
         return {
             left: minX,
@@ -409,7 +477,7 @@
                 "function rotY(v, deg) {\n" +
                 "    if (!deg) return v;\n" +
                 "    const rad = deg * (Math.PI / 180), c = Math.cos(rad), sn = Math.sin(rad);\n" +
-                "    return [v[0] * c + v[2] * sn, v[1], -vec[0] * sn + v[2] * c];\n" +
+                "    return [v[0] * c + v[2] * sn, v[1], -v[0] * sn + v[2] * c];\n" +
                 "}\n" +
                 "function rotZ(v, deg) {\n" +
                 "    if (!deg) return v;\n" +

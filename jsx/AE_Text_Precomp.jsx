@@ -736,6 +736,9 @@
             // 4. Configure precomp layer in parent comp with zero-shift compensation
             var precompLayer = comp.layer(targetIndex);
             if (precompLayer) {
+                if (origTransform.threeD) precompLayer.threeDLayer = true;
+                if (origTransform.parent) precompLayer.parent = origTransform.parent;
+
                 precompLayer.property("Transform").property("Anchor Point").setValue(zeroShift.anchorPoint);
                 precompLayer.property("Transform").property("Position").setValue(zeroShift.position);
                 precompLayer.property("Transform").property("Scale").setValue(zeroShift.scale);
@@ -744,9 +747,6 @@
                                    precompLayer.property("Transform").property("Z Rotation");
                     if (pRotProp) pRotProp.setValue(zeroShift.rotation);
                 } catch (ePR) {}
-
-                if (origTransform.parent) precompLayer.parent = origTransform.parent;
-                if (origTransform.threeD) precompLayer.threeDLayer = true;
 
                 // Select precomp layer
                 try {

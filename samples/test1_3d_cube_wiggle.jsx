@@ -68,12 +68,11 @@ for (var i = 0; i < faces.length; i++) {
     stroke.property("Stroke Width").setValue(3);
     stroke.property("Opacity").setValue(100);
 
-    // Transform setup: Since parent = master, position is relative to master!
+    // Parent to Master Controller FIRST so position & orientation are in master local space
+    faceLayer.parent = master;
+    faceLayer.transform.anchorPoint.setValue([0, 0, 0]);
     faceLayer.transform.position.setValue(f.pos);
     faceLayer.transform.orientation.setValue(f.rot);
-
-    // Parent to Master Controller
-    faceLayer.parent = master;
 }
 
 $.writeln("3D Cube successfully generated! Rotate camera with mouse drag, zoom with wheel.");

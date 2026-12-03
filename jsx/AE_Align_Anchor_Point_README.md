@@ -176,14 +176,73 @@ When building tools that run both natively in Adobe After Effects (ExtendScript 
   get length() { const v = this.value; return Array.isArray(v) ? v.length : 1; }
   ```
 
-### 3. Parent Space Transform Matrix Separation
-- **In After Effects**:
-  - The parent matrix transformation for child layers is:
-    $$M_{\text{parent}} = T(\text{position}) \cdot R(\text{rotation}) \cdot S(\text{scale})$$
-  - The local offset $-T(\text{anchor})$ applies **only** to the parent layer's own internal drawing content, **not** to child layers!
-- **In JS Emulators**:
-  - A common bug is computing a single monolithic `getWorldMatrix()` that includes $-T(\text{anchor})$ and using it for child layers. This causes child layers at $[0, 0]$ to be pinned to the top-left corner instead of the anchor point.
-  - Fix: Decouple `getParentSpaceMatrix()` from `getWorldMatrix()`.
+### 3. Parent & Linked Layer Transform Matrix Law (Critical Emulator vs. AE Rule)
+A classic source of catastrophic `[-W/2, -H/2]` anchor offsets between JavaScript emulators and native Adobe After Effects is misunderstanding what coordinate space a child layer's `Transform.Position` lives in.
+
+- **True Adobe After Effects Law**:
+  Every layer $L$ (2D or 3D) has a single unified local-to-parent transformation matrix that **includes** its negative Anchor Point translation $\mathbf{T}(-\mathbf{A}_L)$:
+  $$\mathbf{M}_{\text{local}}(L) = \mathbf{T}(\mathbf{P}_L) \cdot \mathbf{R}_{3D}(L) \cdot \mathbf{S}(L) \cdot \mathbf{T}(-\mathbf{A}_L)$$
+  When a child layer $C$ is linked (`C.parent = P`) to a parent layer $P$, the child's world/composition matrix is the **exact matrix product** of the parent's full world matrix (including $\mathbf{T}(-\mathbf{A}_P)$!) and the child's local matrix:
+  $$\mathbf{M}_{\text{world}}(C) = \mathbf{M}_{\text{world}}(P) \cdot \mathbf{M}_{\text{local}}(C)$$
+
+- **What This Means Geometrically**:
+  - `child.transform.position` is measured in the **parent's internal layer coordinate space** — the exact same coordinate system as the parent's pixels, masks, `sourceRectAtTime()`, and `boxTextPos`!
+  - `child.position = [0, 0]` places the child's anchor point at the **parent's `[0, 0]` layer origin** (e.g. top-left corner of a Solid, Precomp, or Paragraph Text Box) — **NOT** at `parent.transform.anchorPoint`!
+  - **Two Golden Positioning Rules for Linked Child Layers**:
+    1. **Aligning a `[0, 0]`-centered child shape to a parent's Anchor Point** (e.g. centering a procedural Comic Balloon around a centered Text Layer):
+       ```javascript
+       // Child geometry is centered around [0, 0] (child Anchor Point = [0, 0]).
+       // To sit on the parent's centered Anchor Point, Position MUST equal parent.anchorPoint!
+       childLayer.parent = parentLayer;
+       var pA = parentLayer.property("Transform").property("Anchor Point").value;
+       childLayer.property("Transform").property("Anchor Point").setValue([0, 0]);
+       childLayer.property("Transform").property("Position").setValue([pA[0], pA[1]]);
+       childLayer.property("Transform").property("Scale").setValue([100, 100]);
+       childLayer.property("Transform").property("Rotation").setValue(0);
+       ```
+    2. **Aligning child geometry measured in `parent.sourceRectAtTime()` coordinates** (e.g. Text Highlights or Color Emoji replacements whose shapes are already placed at `[sr.left + ..., sr.top + ...]`):
+       ```javascript
+       // Because child shapes already use parent layer coordinates, M_local(child) MUST be Identity!
+       // NEVER subtract [-parentAnchor[0], -parentAnchor[1]]!
+       childLayer.parent = parentLayer;
+       childLayer.property("Transform").property("Anchor Point").setValue([0, 0]);
+       childLayer.property("Transform").property("Position").setValue([0, 0]);
+       childLayer.property("Transform").property("Scale").setValue([100, 100]);
+       childLayer.property("Transform").property("Rotation").setValue(0);
+       ```
+
+- **Theorem of Parent Zero-Shift Invariance (Zero Child Drift)**:
+  When a parent layer $P$ undergoes Zero-Shift Anchor Alignment ($\mathbf{A}_P' = \mathbf{A}_P + \Delta\mathbf{A}$ and $\mathbf{P}_P' = \mathbf{P}_P + \mathbf{R}_P \mathbf{S}_P \Delta\mathbf{A}$):
+  $$\mathbf{M}_{\text{local}}'(P) = \mathbf{T}(\mathbf{P}_P + \mathbf{R}_P \mathbf{S}_P \Delta\mathbf{A}) \cdot \mathbf{R}_P \cdot \mathbf{S}_P \cdot \mathbf{T}(-\mathbf{A}_P - \Delta\mathbf{A}) = \mathbf{T}(\mathbf{P}_P) \cdot \mathbf{R}_P \cdot \mathbf{S}_P \cdot \mathbf{T}(\Delta\mathbf{A}) \cdot \mathbf{T}(-\Delta\mathbf{A}) \cdot \mathbf{T}(-\mathbf{A}_P) \equiv \mathbf{M}_{\text{local}}(P)$$
+  Because $\mathbf{M}_{\text{world}}'(P) \equiv \mathbf{M}_{\text{world}}(P)$ is **100% invariant**, existing linked child layers do **not** move on screen when you zero-shift their parent's anchor point — no sibling position compensation is ever needed (and adding $-\Delta\mathbf{A}$ to children will shift them erroneously in After Effects!).
+
+### 3b. ExtendScript Parenting Assignment (`layer.parent = p` vs. `setParentWithJump`)
+- **In Native After Effects**:
+  - Assigning `layer.parent = newParent` is **world-preserving (no visual jump)**: After Effects automatically recomputes `layer.transform.position`, `scale`, and `rotation`/`orientation` so $\mathbf{M}_{\text{world,new}}(L) = \mathbf{M}_{\text{world,old}}(L)$:
+    $$\mathbf{T}(\mathbf{P}_{\text{new}}) \cdot \mathbf{R}_{\text{new}} \cdot \mathbf{S}_{\text{new}} = \mathbf{M}_{\text{world}}(\text{newParent})^{-1} \cdot \mathbf{M}_{\text{world,old}}(L) \cdot \mathbf{T}(+\mathbf{A}_L)$$
+  - Conversely, `layer.setParentWithJump(newParent)` assigns the parent **without** modifying local `Transform` values.
+- **Mandatory Scripting Order**:
+  - If you know the desired parent-local `Position`, `Scale`, and `Rotation`, **always assign `layer.parent = parentLayer` FIRST**, and call `.setValue(...)` on `Anchor Point`, `Position`, `Scale`, and `Rotation`/`Orientation` **AFTER**! Setting `Position` before `layer.parent = parentLayer` causes After Effects to convert your already-local coordinates a second time via `parentLayer.fromComp(...)`—AND if `parentLayer` was scaled (e.g. `150%`) or rotated, omitting `scale.setValue([100, 100])` and `rotation.setValue(0)` after `layer.parent = parentLayer` leaves inverse compensation baked into the child!
+
+### 3c. The Complete 5-Level Nested Anchor Point Hierarchy (`Layer` → `Contents` → `VectorGroup` → `Shape`)
+Inside Shape Layers (`ADBE Vector Layer`), anchor points nest arbitrarily deep inside `Contents` (`ADBE Root Vectors Group`), where every `ADBE Vector Group` possesses its own `ADBE Vector Transform Group` (`Anchor Point`, `Position`, `Scale`, `Skew`, `Skew Axis`, `Rotation`, `Opacity`):
+
+$$\mathbf{X}_{\text{comp}} = \underbrace{\mathbf{M}_{\text{world}}(\text{Parent}_1) \cdots \mathbf{M}_{\text{local}}(\text{ShapeLayer})}_{\text{Linked Layer Chain } (4\times 4\text{ 3D/2D})} \cdot \underbrace{\mathbf{M}_{\text{vec}}(\text{Group}_1) \cdots \mathbf{M}_{\text{vec}}(\text{Group}_k)}_{\text{Nested Vector Groups } (3\times 3\text{ 2D})} \cdot \mathbf{x}_{\text{path}}$$
+
+Where each nested `VectorGroup` $g$ transforms its child shapes and subgroups by:
+$$\mathbf{M}_{\text{vec}}(g) = \mathbf{T}(\mathbf{p}_g) \cdot \mathbf{R}(r_g) \cdot \mathbf{R}(\alpha_g)\,\mathbf{K}_x(-k_g)\,\mathbf{R}(-\alpha_g) \cdot \mathbf{S}\!\left(\frac{s_{gx}}{100}, \frac{s_{gy}}{100}\right) \cdot \mathbf{T}(-\mathbf{a}_g)$$
+- Both **viewport SVG/Canvas rendering** AND **`ShapeLayer.sourceRectAtTime(time, includeExtents)`** must accumulate the full 2D affine matrix $\mathbf{M}_{\text{vec}}(g)$ — including $\mathbf{T}(-\mathbf{a}_g)$ (`ADBE Vector Anchor Point`) and rotation $r_g$ — across every nested group before evaluating path vertices, cubic Bézier extrema, or parametric Rect/Ellipse/Polystar bounds.
+
+### 3d. Default Layer Coordinate Origins & Anchor Points in After Effects
+| Layer Type | Layer Origin `[0, 0]` Location | Default `Anchor Point` | Default `Position` | `sourceRectAtTime(t, false)` `{left, top, width, height}` |
+| :--- | :--- | :--- | :--- | :--- |
+| **Point Text** (`addText`) | First line baseline & horizontal alignment point | `[0, 0, 0]` | `[compW/2, compH/2, 0]` | `left`: `0` (L), `-W/2` (C), `-W` (R); `top ≈ -ascent` |
+| **Paragraph Box Text** (`addBoxText([w,h])`) | Top-left of text box (offset by `doc.boxTextPos`, default `[0, 0]`) | `[0, 0, 0]` | `[compW/2, compH/2, 0]` | `left ≥ boxPos[0]`, `top ≥ boxPos[1]`, glyph tight bounds |
+| **Shape Layer** (`addShape`) | Layer center | `[0, 0, 0]` | `[compW/2, compH/2, 0]` | Union of all transformed `VectorGroup` paths relative to `[0, 0]` |
+| **Nested `VectorGroup`** | Parent group / layer `[0, 0]` | `[0, 0]` (`ADBE Vector Anchor`) | `[0, 0]` (`ADBE Vector Position`) | Transformed into root `Contents` space via $\prod \mathbf{M}_{\text{vec}}(g)$ |
+| **Solid Layer** (`addSolid(c,n,w,h)`) | Top-left corner of solid `[0, 0]` | **`[w/2, h/2, 0]`** | `[compW/2, compH/2, 0]` | `{ left: 0, top: 0, width: w, height: h }` |
+| **Precomp / Footage** (`add(comp)`) | Top-left corner of source `[0, 0]` | **`[w/2, h/2, 0]`** | `[compW/2, compH/2, 0]` | `{ left: 0, top: 0, width: w, height: h }` |
+| **Null Layer** (`addNull`) | Top-left corner of `100×100` null solid | **`[0, 0, 0]`** | `[compW/2, compH/2, 0]` | `{ left: 0, top: 0, width: 100, height: 100 }` |
 
 ### 4. Expression Circular Dependency & Base Value Extraction (`origA`)
 - **In After Effects**:

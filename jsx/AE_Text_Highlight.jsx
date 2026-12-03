@@ -403,8 +403,8 @@
                         term: match.term,
                         width: termW,
                         height: fontSize,
-                        centerX: centerXInText - curAx,
-                        centerY: centerYInText - curAy
+                        centerX: centerXInText,
+                        centerY: centerYInText
                     });
                 }
             }

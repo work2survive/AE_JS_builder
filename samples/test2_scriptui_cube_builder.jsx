@@ -95,9 +95,10 @@
             stroke.property("Color").setValue([1, 1, 1]);
             stroke.property("Stroke Width").setValue(2);
 
+            layer.parent = master;
+            layer.transform.anchorPoint.setValue([0, 0, 0]);
             layer.transform.position.setValue(f.pos);
             layer.transform.orientation.setValue(f.rot);
-            layer.parent = master;
         }
 
         $.writeln("Generated Cube with size: " + size + "px!");

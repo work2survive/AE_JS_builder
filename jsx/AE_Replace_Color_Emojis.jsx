@@ -625,8 +625,9 @@
         shapeLayer.comment = "AE_COLOR_EMOJI_CHILD";
         shapeLayer.parent = origLayer;
         shapeLayer.transform.anchorPoint.setValue([0, 0, 0]);
-        shapeLayer.transform.position.setValue([-origAP[0], -origAP[1], 0]);
+        shapeLayer.transform.position.setValue([0, 0, 0]);
         shapeLayer.transform.scale.setValue([100, 100, 100]);
+        if (shapeLayer.transform.rotation) shapeLayer.transform.rotation.setValue(0);
 
         var sOff = (typeof options.scaleOffset === "number") ? options.scaleOffset : ((typeof options.sizeMultiplier === "number") ? (options.sizeMultiplier - 100) : 20);
         var effMultiplier = (typeof options.sizeMultiplier === "number") ? options.sizeMultiplier : (100 + sOff);

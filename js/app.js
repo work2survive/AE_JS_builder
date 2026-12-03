@@ -14,7 +14,7 @@
         return '1.2.36';
     }
 
-    const APP_VERSION = '1.2.41';
+    const APP_VERSION = '1.2.42';
     global.EMULATOR_VERSION = APP_VERSION;
     global.AE_TEXT_GUIDE_URL = 'https://github.com/work2survive/AE_JS_builder/blob/main/AE_VS_JS_TEXT_RENDERING_DIFFERENCES.md';
     global.AE_ANCHOR_POINT_GUIDE_URL = 'https://github.com/work2survive/AE-Align-AnchorPoint/blob/main/README.md';
@@ -1749,13 +1749,14 @@
         const posY = Math.round(compCenterY + randAnchorY - boxCenterY);
         layer.transform.position.setValue([posX, posY, posZ]);
 
-        // 8. Create small simple red cross as child of the text layer (always anchor [0,0] and position [0,0])
+        // 8. Create small simple red cross as child of the text layer marking its Anchor Point in parent layer space
         const crossLayer = comp.layers.addShape();
         crossLayer.name = 'Anchor Cross';
         crossLayer.parent = layer;
         crossLayer.threeDLayer = is3D;
         crossLayer.transform.anchorPoint.setValue([0, 0, 0]);
-        crossLayer.transform.position.setValue([0, 0, 0]);
+        crossLayer.transform.position.setValue([randAnchorX, randAnchorY, 0]);
+        crossLayer.transform.position.expression = 'thisLayer.parent ? thisLayer.parent.transform.anchorPoint.value : value;';
 
         const crossGroup = crossLayer.property('Contents').addProperty('ADBE Vector Group');
         crossGroup.name = 'Cross';
@@ -2030,13 +2031,14 @@
         const posY = Math.round(compCenterY + randAnchorY - boxCenterY);
         layer.transform.position.setValue([posX, posY, posZ]);
 
-        // 6. Create visible red cross child at [0, 0] marking the randomized anchor point (same as dummy text)
+        // 6. Create visible red cross child marking the randomized anchor point in parent layer space (same as dummy text)
         const crossLayer = comp.layers.addShape();
         crossLayer.name = 'Anchor Cross';
         crossLayer.parent = layer;
         crossLayer.threeDLayer = is3D;
         crossLayer.transform.anchorPoint.setValue([0, 0, 0]);
-        crossLayer.transform.position.setValue([0, 0, 0]);
+        crossLayer.transform.position.setValue([randAnchorX, randAnchorY, 0]);
+        crossLayer.transform.position.expression = 'thisLayer.parent ? thisLayer.parent.transform.anchorPoint.value : value;';
 
         const crossGroup = crossLayer.property('Contents').addProperty('ADBE Vector Group');
         crossGroup.name = 'Cross';

@@ -1076,16 +1076,26 @@
                                 let transformAttr = '';
                                 let opAttr = '';
                                 if (t) {
+                                    const ap = (t.anchorPoint && typeof t.anchorPoint.getValueAtTime === 'function') ? (t.anchorPoint.getValueAtTime(time) || [0, 0]) : [0, 0];
                                     const pos = (t.position && typeof t.position.getValueAtTime === 'function') ? (t.position.getValueAtTime(time) || [0, 0]) : [0, 0];
                                     const scale = (t.scale && typeof t.scale.getValueAtTime === 'function') ? (t.scale.getValueAtTime(time) || [100, 100]) : [100, 100];
-                                    const rot = (t.rotation && typeof t.rotation.getValueAtTime === 'function') ? (t.rotation.getValueAtTime(time) || 0) : 0;
+                                    const skew = (t.skew && typeof t.skew.getValueAtTime === 'function') ? (Number(t.skew.getValueAtTime(time)) || 0) : 0;
+                                    const skewAxis = (t.skewAxis && typeof t.skewAxis.getValueAtTime === 'function') ? (Number(t.skewAxis.getValueAtTime(time)) || 0) : 0;
+                                    const rot = (t.rotation && typeof t.rotation.getValueAtTime === 'function') ? (Number(t.rotation.getValueAtTime(time)) || 0) : 0;
                                     const rawOp = (t.opacity && typeof t.opacity.getValueAtTime === 'function') ? t.opacity.getValueAtTime(time) : 100;
                                     const op = (rawOp !== undefined && rawOp !== null && !isNaN(rawOp)) ? Math.max(0, Math.min(1, rawOp / 100)) : 1;
 
+                                    // Native AE Vector Group order: T(Position) * R(Rotation) * Skew(Skew, SkewAxis) * S(Scale) * T(-AnchorPoint)
                                     const transforms = [];
-                                    if (pos[0] !== 0 || pos[1] !== 0) transforms.push(`translate(${pos[0]}, ${pos[1]})`);
+                                    if (pos[0] !== 0 || pos[1] !== 0) transforms.push(`translate(${pos[0] || 0}, ${pos[1] || 0})`);
                                     if (rot !== 0) transforms.push(`rotate(${rot})`);
-                                    if (scale[0] !== 100 || scale[1] !== 100) transforms.push(`scale(${scale[0] / 100}, ${scale[1] / 100})`);
+                                    if (skew !== 0) {
+                                        if (skewAxis !== 0) transforms.push(`rotate(${skewAxis})`);
+                                        transforms.push(`skewX(${-skew})`);
+                                        if (skewAxis !== 0) transforms.push(`rotate(${-skewAxis})`);
+                                    }
+                                    if (scale[0] !== 100 || scale[1] !== 100) transforms.push(`scale(${(scale[0] !== undefined ? scale[0] : 100) / 100}, ${(scale[1] !== undefined ? scale[1] : 100) / 100})`);
+                                    if (ap[0] !== 0 || ap[1] !== 0) transforms.push(`translate(${-(ap[0] || 0)}, ${-(ap[1] || 0)})`);
                                     if (transforms.length > 0) transformAttr = ` transform="${transforms.join(' ')}"`;
                                     if (op < 0.999) opAttr = ` opacity="${op}"`;
                                 }
@@ -1837,11 +1847,16 @@
 
             let linesData = [];
             let firstBaselineY = 0;
+            const rawBoxPos = (textDoc && Array.isArray(textDoc.boxTextPos))
+                ? textDoc.boxTextPos
+                : (Array.isArray(layer.boxTextPos) ? layer.boxTextPos : [0, 0]);
+            const boxOffsetX = isBox ? (Number(rawBoxPos[0]) || 0) : 0;
+            const boxOffsetY = isBox ? (Number(rawBoxPos[1]) || 0) : 0;
 
             if (isBox && boxWidth > 0 && calib) {
                 // Calibrated wrapped lines for paragraph box text
                 linesData = calib.wrapParagraph(txt, boxWidth, fs, requestedFont, { firstLineIndent, leftIndent, rightIndent }, tracking);
-                firstBaselineY = (fs * profile.ascentRatio) + (profile.yOffset || 0) + (calib.firstBaselineOffset || 0) - baselineShift;
+                firstBaselineY = boxOffsetY + (fs * profile.ascentRatio) + (profile.yOffset || 0) + (calib.firstBaselineOffset || 0) - baselineShift;
             } else {
                 // Point text lines
                 const rawLines = txt.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
@@ -1955,13 +1970,13 @@
 
                 if (isBox && boxWidth > 0) {
                     if (normJust === 'center') {
-                        lineX = (boxWidth + leftIndent - rightIndent) / 2;
+                        lineX = boxOffsetX + (boxWidth + leftIndent - rightIndent) / 2;
                         textAnchor = 'middle';
                     } else if (normJust === 'right') {
-                        lineX = boxWidth - rightIndent;
+                        lineX = boxOffsetX + boxWidth - rightIndent;
                         textAnchor = 'end';
                     } else {
-                        lineX = lineObj.indentX !== undefined ? lineObj.indentX : (leftIndent + (lineObj.isFirstLine ? firstLineIndent : 0));
+                        lineX = boxOffsetX + (lineObj.indentX !== undefined ? lineObj.indentX : (leftIndent + (lineObj.isFirstLine ? firstLineIndent : 0)));
                         textAnchor = 'start';
                     }
                 } else {
@@ -2026,11 +2041,12 @@
             if (layer.trackMatteLayer && layer.trackMatteLayer.contents && layer.trackMatteType === 5013) {
                 try {
                     const matteLayer = layer.trackMatteLayer;
-                    const lAnchor = layer.transform ? (layer.transform.anchorPoint.getValueAtTime(time) || [0, 0]) : [0, 0];
-                    const mPos = matteLayer.transform ? (matteLayer.transform.position.getValueAtTime(time) || [0, 0]) : [0, 0];
-                    const mAnchor = matteLayer.transform ? (matteLayer.transform.anchorPoint.getValueAtTime(time) || [0, 0]) : [0, 0];
-                    const offX = (matteLayer.parent === layer) ? ((lAnchor[0] || 0) + (mPos[0] || 0) - (mAnchor[0] || 0)) : 0;
-                    const offY = (matteLayer.parent === layer) ? ((lAnchor[1] || 0) + (mPos[1] || 0) - (mAnchor[1] || 0)) : 0;
+                    const mapMattePt = (pt) => {
+                        if (typeof matteLayer.toWorld === 'function' && typeof layer.fromWorld === 'function') {
+                            return layer.fromWorld(matteLayer.toWorld([pt[0], pt[1]], time), time);
+                        }
+                        return [pt[0], pt[1]];
+                    };
 
                     const clipPaths = [];
                     const collectMattePaths = (grp) => {
@@ -2040,16 +2056,38 @@
                             if (typeof VectorShapePath !== 'undefined' && p instanceof VectorShapePath) {
                                 const sd = p.path.getValueAtTime(time);
                                 if (sd && sd.vertices && sd.vertices.length > 0) {
+                                    const mappedVerts = [];
+                                    const mappedIn = [];
+                                    const mappedOut = [];
+                                    for (let k = 0; k < sd.vertices.length; k++) {
+                                        const v = sd.vertices[k];
+                                        const mv = mapMattePt(v);
+                                        mappedVerts.push(mv);
+                                        const it = (sd.inTangents && sd.inTangents[k]) || [0, 0];
+                                        if (it[0] !== 0 || it[1] !== 0) {
+                                            const mi = mapMattePt([v[0] + it[0], v[1] + it[1]]);
+                                            mappedIn.push([mi[0] - mv[0], mi[1] - mv[1]]);
+                                        } else {
+                                            mappedIn.push([0, 0]);
+                                        }
+                                        const ot = (sd.outTangents && sd.outTangents[k]) || [0, 0];
+                                        if (ot[0] !== 0 || ot[1] !== 0) {
+                                            const mo = mapMattePt([v[0] + ot[0], v[1] + ot[1]]);
+                                            mappedOut.push([mo[0] - mv[0], mo[1] - mv[1]]);
+                                        } else {
+                                            mappedOut.push([0, 0]);
+                                        }
+                                    }
                                     const shifted = {
-                                        vertices: sd.vertices.map(v => [v[0] + offX, v[1] + offY]),
-                                        inTangents: sd.inTangents,
-                                        outTangents: sd.outTangents,
+                                        vertices: mappedVerts,
+                                        inTangents: mappedIn,
+                                        outTangents: mappedOut,
                                         closed: sd.closed
                                     };
                                     const dStr = this.generateSVGPathData(shifted);
                                     if (dStr) clipPaths.push(`<path d="${dStr}" />`);
                                 }
-                            } else if (p.properties) {
+                            } else if (p.properties && !(typeof VectorTransformGroup !== 'undefined' && p instanceof VectorTransformGroup)) {
                                 collectMattePaths(p);
                             }
                         }

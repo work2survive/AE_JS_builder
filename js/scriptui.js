@@ -313,6 +313,38 @@
                 }
             }
         }
+
+        isCompactSliderRow() {
+            if (this.type !== 'group' || this.orientation !== 'row') return false;
+            if (!this.children || this.children.length < 2 || this.children.length > 4) return false;
+            let sliderCount = 0;
+            for (const ch of this.children) {
+                if (!ch) continue;
+                if (ch.type === 'slider' || ch.type === 'scrollbar') {
+                    sliderCount++;
+                } else if (ch.type !== 'statictext' && ch.type !== 'edittext' && ch.type !== 'checkbox') {
+                    return false;
+                }
+            }
+            return sliderCount === 1;
+        }
+
+        applyResponsiveSliderGrid(el) {
+            if (!el || this.orientation !== 'column' || !this.children || this.children.length < 2) return;
+            const flags = this.children.map(ch => Boolean(ch && typeof ch.isCompactSliderRow === 'function' && ch.isCompactSliderRow()));
+            let pairedCount = 0;
+            for (let i = 0; i < flags.length; i++) {
+                if (!flags[i]) continue;
+                const hasAdj = (i > 0 && flags[i - 1]) || (i + 1 < flags.length && flags[i + 1]);
+                if (hasAdj && this.children[i].domElement) {
+                    this.children[i].domElement.classList.add('scriptui-auto-2col-item');
+                    pairedCount++;
+                }
+            }
+            if (pairedCount >= 2) {
+                el.classList.add('scriptui-has-slider-grid');
+            }
+        }
     }
 
     class Group extends UIElement {
@@ -330,6 +362,7 @@
             for (const child of this.children) {
                 div.appendChild(child.renderDOM());
             }
+            this.applyResponsiveSliderGrid(div);
             this.domElement = div;
             return div;
         }
@@ -360,6 +393,7 @@
             for (const child of this.children) {
                 fieldset.appendChild(child.renderDOM());
             }
+            this.applyResponsiveSliderGrid(fieldset);
             this.domElement = fieldset;
             return fieldset;
         }
@@ -493,6 +527,7 @@
                 div.appendChild(child.renderDOM());
             }
 
+            this.applyResponsiveSliderGrid(div);
             this.domElement = div;
             return div;
         }

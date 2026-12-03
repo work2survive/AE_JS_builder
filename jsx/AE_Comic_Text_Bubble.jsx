@@ -1798,26 +1798,9 @@
                 posProp.setValue([curP[0] + pDeltaX, curP[1] + pDeltaY]);
             }
 
-            // Compensate sibling child layers (AE-replace-color-emojis / AE-Text-Highlight)
-            var sibs = collectSiblingChildren(comp, textLayer).all;
-            for (var i = 0; i < sibs.length; i++) {
-                try {
-                    var cPosProp = sibs[i].property("Transform").property("Position");
-                    var cp = cPosProp.value;
-                    if (cp.length > 2) {
-                        cPosProp.setValue([cp[0] - deltaAx, cp[1] - deltaAy, cp[2]]);
-                    } else {
-                        cPosProp.setValue([cp[0] - deltaAx, cp[1] - deltaAy]);
-                    }
-                } catch (eSib) {}
-            }
-
-            if (origRecord) {
-                origRecord.siblingShift = [
-                    (origRecord.siblingShift ? origRecord.siblingShift[0] : 0) + deltaAx,
-                    (origRecord.siblingShift ? origRecord.siblingShift[1] : 0) + deltaAy
-                ];
-            }
+            // Note: In native After Effects, zero-shift alignment of parent's Anchor Point + Position
+            // leaves M_world(parent) = T(P) * R * S * T(-A) mathematically invariant, so child layers
+            // in parent's layer coordinate space (e.g. emojis, highlights) remain 100% stationary.
         }
 
         return {
@@ -4090,11 +4073,12 @@
         var is3D = Boolean(textLayer.threeDLayer);
         try { balloonLayer.threeDLayer = is3D; } catch (e3D) {}
 
-        // Link Balloon as child of Text Layer, centered horizontally & vertically at [0, 0]
+        // Link Balloon as child of Text Layer, positioned at textLayer's centered Anchor Point in parent layer space
         balloonLayer.parent = textLayer;
+        var tAp = textLayer.property("Transform").property("Anchor Point").value || [0, 0, 0];
         var tr = balloonLayer.property("Transform");
         tr.property("Anchor Point").setValue(is3D ? [0, 0, 0] : [0, 0]);
-        tr.property("Position").setValue(is3D ? [0, 0, 0] : [0, 0]);
+        tr.property("Position").setValue(is3D ? [tAp[0] || 0, tAp[1] || 0, tAp.length > 2 ? (tAp[2] || 0) : 0] : [tAp[0] || 0, tAp[1] || 0]);
         tr.property("Scale").setValue(is3D ? [100, 100, 100] : [100, 100]);
         var rotP = tr.property("Rotation") || tr.property("Z Rotation");
         if (rotP) rotP.setValue(0);
@@ -5006,9 +4990,10 @@
         try { roviLayer.threeDLayer = is3D; } catch (eR3D) {}
 
         roviLayer.parent = textLayer;
+        var rTAp = textLayer.property("Transform").property("Anchor Point").value || [0, 0, 0];
         var rTr = roviLayer.property("Transform");
         rTr.property("Anchor Point").setValue(is3D ? [0, 0, 0] : [0, 0]);
-        rTr.property("Position").setValue(is3D ? [0, 0, 0] : [0, 0]);
+        rTr.property("Position").setValue(is3D ? [rTAp[0] || 0, rTAp[1] || 0, rTAp.length > 2 ? (rTAp[2] || 0) : 0] : [rTAp[0] || 0, rTAp[1] || 0]);
         rTr.property("Scale").setValue(is3D ? [100, 100, 100] : [100, 100]);
         var rRot = rTr.property("Rotation") || rTr.property("Z Rotation");
         if (rRot) rRot.setValue(0);
@@ -5850,15 +5835,15 @@
         if (precompLayer) {
             try { precompLayer.threeDLayer = outer3D; } catch (eP3) {}
             try { if (precompLayer.canSetCollapseTransformation) precompLayer.collapseTransformation = true; } catch (eCT) {}
+            if (outerParent) {
+                try { precompLayer.parent = outerParent; } catch (ePP) {}
+            }
             var pTr = precompLayer.property("Transform");
             pTr.property("Anchor Point").setValue(outer3D ? [preW / 2, preH / 2, 0] : [preW / 2, preH / 2]);
             pTr.property("Position").setValue(outer3D ? [outerPos[0], outerPos[1], outerPos[2] || 0] : [outerPos[0], outerPos[1]]);
             pTr.property("Scale").setValue(outer3D ? [outerScale[0], outerScale[1], outerScale[2] || 100] : [outerScale[0], outerScale[1]]);
             var pr = pTr.property("Rotation") || pTr.property("Z Rotation");
             if (pr) pr.setValue(outerRot);
-            if (outerParent) {
-                try { precompLayer.parent = outerParent; } catch (ePP) {}
-            }
             writeLayerStateEffect(precompLayer, env);
 
             if (activeGuideLayer) {

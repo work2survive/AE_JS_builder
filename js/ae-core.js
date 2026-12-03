@@ -1012,10 +1012,12 @@
             this.anchorPoint = new Property('Anchor Point', 'ADBE Vector Anchor Point', [0, 0], '2d');
             this.position    = new Property('Position', 'ADBE Vector Position', [0, 0], '2d');
             this.scale       = new Property('Scale', 'ADBE Vector Scale', [100, 100], '2d');
+            this.skew        = new Property('Skew', 'ADBE Vector Skew', 0, 'number');
+            this.skewAxis    = new Property('Skew Axis', 'ADBE Vector Skew Axis', 0, 'number');
             this.rotation    = new Property('Rotation', 'ADBE Vector Rotation', 0, 'number');
             this.opacity     = new Property('Opacity', 'ADBE Vector Group Opacity', 100, 'number');
 
-            [this.anchorPoint, this.position, this.scale, this.rotation, this.opacity].forEach(p => {
+            [this.anchorPoint, this.position, this.scale, this.skew, this.skewAxis, this.rotation, this.opacity].forEach(p => {
                 p.parentProperty = this;
                 this.properties.push(p);
             });
@@ -1027,6 +1029,8 @@
                 if (clean === 'adbe vector anchor' || clean === 'adbe vector anchor point' || clean === 'anchor point' || clean === 'anchor') return this.anchorPoint;
                 if (clean === 'adbe vector position' || clean === 'position') return this.position;
                 if (clean === 'adbe vector scale' || clean === 'scale') return this.scale;
+                if (clean === 'adbe vector skew' || clean === 'skew') return this.skew;
+                if (clean === 'adbe vector skew axis' || clean === 'skew axis') return this.skewAxis;
                 if (clean === 'adbe vector rotation' || clean === 'rotation') return this.rotation;
                 if (clean === 'adbe vector opacity' || clean === 'adbe vector group opacity' || clean === 'opacity') return this.opacity;
             }
@@ -1312,8 +1316,31 @@
             this.xRotation   = new Property('X Rotation', 'ADBE Rotate X', 0, 'number');
             this.yRotation   = new Property('Y Rotation', 'ADBE Rotate Y', 0, 'number');
             this.zRotation   = new Property('Z Rotation', 'ADBE Rotate Z', 0, 'number');
-            this.rotation    = new Property('Rotation', 'ADBE Rotate Z', 0, 'number'); // Alias for 2D
+            this.rotation    = this.zRotation; // Alias for 2D Rotation === Z Rotation
             this.opacity     = new Property('Opacity', 'ADBE Opacity', 100, 'number');
+
+            this._dimensionsSeparated = false;
+            Object.defineProperty(this.position, 'dimensionsSeparated', {
+                get: () => this._dimensionsSeparated,
+                set: (sep) => {
+                    const next = Boolean(sep);
+                    if (next === this._dimensionsSeparated) return;
+                    if (next) {
+                        const cur = this.position.value || [0, 0, 0];
+                        this.property('X Position').setValue(cur[0] || 0);
+                        this.property('Y Position').setValue(cur[1] || 0);
+                        this.property('Z Position').setValue(cur[2] || 0);
+                        this._dimensionsSeparated = true;
+                    } else {
+                        const x = this.xPosition ? (this.xPosition.value || 0) : 0;
+                        const y = this.yPosition ? (this.yPosition.value || 0) : 0;
+                        const z = this.zPosition ? (this.zPosition.value || 0) : 0;
+                        this._dimensionsSeparated = false;
+                        this.position.setValue([x, y, z]);
+                    }
+                },
+                configurable: true
+            });
 
             this.properties = [
                 this.anchorPoint,
@@ -1326,6 +1353,16 @@
                 this.opacity
             ];
             this.properties.forEach(p => (p.parentProperty = this));
+        }
+
+        getPositionAtTime(time) {
+            if (this._dimensionsSeparated) {
+                const x = this.xPosition ? this.xPosition.getValueAtTime(time) : 0;
+                const y = this.yPosition ? this.yPosition.getValueAtTime(time) : 0;
+                const z = this.zPosition ? this.zPosition.getValueAtTime(time) : 0;
+                return [x || 0, y || 0, z || 0];
+            }
+            return this.position.getValueAtTime(time);
         }
 
         property(nameOrIndex) {
@@ -1379,7 +1416,7 @@
 
             this.containingComp = containingComp;
             this.enabled = true;
-            this.parent = null;
+            this._parent = null;
             this.source = null;
             this.inPoint = 0;
             this.outPoint = containingComp ? (containingComp.duration || 10) : 10;
@@ -1470,7 +1507,138 @@
         get rotation() { return this.transform.rotation; }
         get opacity() { return this.transform.opacity; }
         get anchorPoint() { return this.transform.anchorPoint; }
-        get hasParent() { return Boolean(this.parent && this.parent instanceof Layer); }
+        get hasParent() { return Boolean(this._parent && this._parent instanceof Layer); }
+
+        get parent() {
+            return this._parent;
+        }
+
+        // Native AE behavior: setting `layer.parent = newParent` preserves the layer's
+        // current world/composition transform (no visual jump) by converting Position,
+        // Scale, and Rotation/Orientation into `newParent`'s local layer coordinate space.
+        set parent(newParent) {
+            const target = (newParent && newParent instanceof Layer) ? newParent : null;
+            if (target === this) return;
+            let anc = target;
+            while (anc) {
+                if (anc === this) return; // Prevent parenting cycles
+                anc = anc._parent;
+            }
+            if (target === this._parent) return;
+
+            if (!this.transform) {
+                this._parent = target;
+                return;
+            }
+
+            const t = (this.containingComp && typeof this.containingComp.time === 'number')
+                ? this.containingComp.time
+                : (Property._currentEvaluationTime || 0);
+
+            const oldWorldM = this.getWorldMatrix(t, true);
+            const newParentWorldM = target ? target.getWorldMatrix(t, true) : Mat4.identity();
+
+            this._parent = target;
+
+            const is3D = Boolean(this._threeDLayer);
+            const anchor = this.transform.anchorPoint.getValueAtTime(t) || [0, 0, 0];
+            const plusAnchorM = Mat4.translate(Mat4.identity(), [
+                anchor[0] || 0,
+                anchor[1] || 0,
+                is3D ? (anchor[2] || 0) : 0
+            ]);
+            const mTrs = Mat4.multiply(Mat4.invert(newParentWorldM), Mat4.multiply(oldWorldM, plusAnchorM));
+
+            // 1. Update Position in new parent's layer space
+            const newPos = [mTrs[12], mTrs[13], is3D ? mTrs[14] : 0];
+            if (this.transform._dimensionsSeparated) {
+                this.transform.property('X Position').setValue(newPos[0]);
+                this.transform.property('Y Position').setValue(newPos[1]);
+                if (is3D) this.transform.property('Z Position').setValue(newPos[2]);
+            } else if (!this.transform.position.keyframes || this.transform.position.keyframes.length === 0) {
+                this.transform.position.setValue(newPos);
+            }
+
+            // 2. Update Scale
+            const curScale = this.transform.scale.getValueAtTime(t) || [100, 100, 100];
+            const signX = (curScale[0] < 0) ? -1 : 1;
+            const signY = (curScale[1] < 0) ? -1 : 1;
+            const signZ = (curScale[2] !== undefined && curScale[2] < 0) ? -1 : 1;
+            const sx = signX * Math.hypot(mTrs[0], mTrs[1], mTrs[2]);
+            const sy = signY * Math.hypot(mTrs[4], mTrs[5], mTrs[6]);
+            const sz = is3D ? (signZ * Math.hypot(mTrs[8], mTrs[9], mTrs[10])) : 1;
+
+            if (!this.transform.scale.keyframes || this.transform.scale.keyframes.length === 0) {
+                this.transform.scale.setValue([sx * 100, sy * 100, is3D ? (sz * 100) : 100]);
+            }
+
+            // 3. Update Rotation / Orientation
+            if (!is3D) {
+                const invSx = Math.abs(sx) > 1e-8 ? (1 / sx) : 1;
+                const newRotZ = Math.atan2(mTrs[1] * invSx, mTrs[0] * invSx) * RAD2DEG;
+                if (!this.transform.zRotation.keyframes || this.transform.zRotation.keyframes.length === 0) {
+                    if (this.transform.zRotation._expression) {
+                        const curEvalZ = this.transform.zRotation.getValueAtTime(t) || 0;
+                        const curBaseZ = Number(this.transform.zRotation._baseValue) || 0;
+                        this.transform.zRotation.setValue(curBaseZ + (newRotZ - curEvalZ));
+                    } else {
+                        this.transform.zRotation.setValue(newRotZ);
+                    }
+                }
+            } else {
+                const invSx = Math.abs(sx) > 1e-8 ? (1 / sx) : 1;
+                const invSy = Math.abs(sy) > 1e-8 ? (1 / sy) : 1;
+                const invSz = Math.abs(sz) > 1e-8 ? (1 / sz) : 1;
+                let rMat = [
+                    mTrs[0] * invSx, mTrs[1] * invSx, mTrs[2] * invSx, 0,
+                    mTrs[4] * invSy, mTrs[5] * invSy, mTrs[6] * invSy, 0,
+                    mTrs[8] * invSz, mTrs[9] * invSz, mTrs[10] * invSz, 0,
+                    0, 0, 0, 1
+                ];
+                const xr = this.transform.xRotation.getValueAtTime(t) || 0;
+                const yr = this.transform.yRotation.getValueAtTime(t) || 0;
+                const zr = this.transform.zRotation.getValueAtTime(t) || 0;
+                if (xr || yr || zr) {
+                    let eulerM = Mat4.identity();
+                    if (xr) eulerM = Mat4.rotateX(eulerM, xr * DEG2RAD);
+                    if (yr) eulerM = Mat4.rotateY(eulerM, yr * DEG2RAD);
+                    if (zr) eulerM = Mat4.rotateZ(eulerM, zr * DEG2RAD);
+                    rMat = Mat4.multiply(rMat, Mat4.invert(eulerM));
+                }
+                const sinY = Math.max(-1, Math.min(1, rMat[8]));
+                const oy = Math.asin(sinY);
+                let ox = 0, oz = 0;
+                if (Math.abs(sinY) < 0.999999) {
+                    ox = Math.atan2(-rMat[9], rMat[10]);
+                    oz = Math.atan2(-rMat[4], rMat[0]);
+                } else {
+                    ox = Math.atan2(rMat[6], rMat[5]);
+                    oz = 0;
+                }
+                if (!this.transform.orientation.keyframes || this.transform.orientation.keyframes.length === 0) {
+                    this.transform.orientation.setValue([ox * RAD2DEG, oy * RAD2DEG, oz * RAD2DEG]);
+                }
+            }
+
+            if (this.containingComp && this.containingComp._onChanged) {
+                this.containingComp._onChanged();
+            }
+        }
+
+        // Native AE behavior: assigns parent WITHOUT converting local Transform properties
+        setParentWithJump(newParent) {
+            const target = (newParent && newParent instanceof Layer) ? newParent : null;
+            if (target === this) return;
+            let anc = target;
+            while (anc) {
+                if (anc === this) return;
+                anc = anc._parent;
+            }
+            this._parent = target;
+            if (this.containingComp && this.containingComp._onChanged) {
+                this.containingComp._onChanged();
+            }
+        }
 
         effect(nameOrIndex) {
             const eff = this.effects.property(nameOrIndex);
@@ -1651,14 +1819,13 @@
             return super.property(nameOrIndex);
         }
 
-        // Calculate 4x4 transform of this layer in parent/world space (excluding local anchor offset).
-        // Coordinates follow the After Effects affine transformation pipeline:
-        //   X_comp = P + R(theta) * S * (x_layer - A)
-        // Child layers positioned at [0, 0] inherit this origin (parent anchor point location).
+        // Calculate 4x4 local transform of this layer relative to its parent's layer coordinate space:
+        //   M_local(L) = T(P_L) * R(orient_L, rot_L) * S(scale_L) * T(-A_L)
         // Reference: https://github.com/work2survive/AE-Align-AnchorPoint/blob/main/README.md
-        getParentSpaceMatrix(time, fallbackZeroScale = false) {
+        getLocalMatrix(time, fallbackZeroScale = false) {
             const t = this.transform;
-            const pos    = t.position.getValueAtTime(time);
+            const pos    = t.getPositionAtTime ? t.getPositionAtTime(time) : t.position.getValueAtTime(time);
+            const anchor = t.anchorPoint.getValueAtTime(time);
             let scale    = t.scale.getValueAtTime(time);
             if (fallbackZeroScale && scale && scale[0] === 0 && scale[1] === 0) {
                 scale = (t.scale._baseValue && t.scale._baseValue[0] > 0) ? t.scale._baseValue : [100, 100];
@@ -1670,7 +1837,7 @@
 
             let m = Mat4.identity();
 
-            // 1. Translate to Position
+            // 1. Translate to Position (expressed in parent's layer space, or comp space if unparented)
             m = Mat4.translate(m, [pos[0] || 0, pos[1] || 0, this._threeDLayer ? (pos[2] || 0) : 0]);
 
             // 2. Rotations (AE Order: Orientation then X, Y, Z Rotation)
@@ -1693,38 +1860,47 @@
             const sz = this._threeDLayer ? ((scale[2] !== undefined ? scale[2] : 100) / 100) : 1;
             m = Mat4.scale(m, [sx, sy, sz]);
 
-            // 4. Prepend parent's transform hierarchy
-            if (this.parent && this.parent instanceof Layer) {
-                const parentMatrix = (typeof this.parent.getParentSpaceMatrix === 'function')
-                    ? this.parent.getParentSpaceMatrix(time, fallbackZeroScale)
-                    : this.parent.getWorldMatrix(time, fallbackZeroScale);
-                m = Mat4.multiply(parentMatrix, m);
-            }
-
-            return m;
-        }
-
-        // Calculate 4x4 World Transformation Matrix at given time for layer contents
-        getWorldMatrix(time, fallbackZeroScale = false) {
-            const parentM = this.getParentSpaceMatrix(time, fallbackZeroScale);
-            const t = this.transform;
-            const anchor = t.anchorPoint.getValueAtTime(time);
-
-            // Translate by negative Anchor Point for layer content
-            const anchorM = Mat4.translate(Mat4.identity(), [
+            // 4. Translate by negative local Anchor Point
+            m = Mat4.translate(m, [
                 -(anchor[0] || 0),
                 -(anchor[1] || 0),
                 this._threeDLayer ? -(anchor[2] || 0) : 0
             ]);
 
-            return Mat4.multiply(parentM, anchorM);
+            return m;
+        }
+
+        // Calculate 4x4 World Transformation Matrix at given time for layer contents & children.
+        // In native Adobe After Effects, a child layer's Position is measured in its parent's
+        // LAYER coordinate space (which already includes the parent's -AnchorPoint offset):
+        //   M_world(child) = M_world(parent) * M_local(child)
+        getWorldMatrix(time, fallbackZeroScale = false) {
+            const localM = this.getLocalMatrix(time, fallbackZeroScale);
+            if (this._parent && this._parent instanceof Layer) {
+                const parentWorldM = this._parent.getWorldMatrix(time, fallbackZeroScale);
+                return Mat4.multiply(parentWorldM, localM);
+            }
+            return localM;
+        }
+
+        // World transform of this layer's anchor frame (excluding this layer's own -AnchorPoint offset,
+        // while properly inheriting all ancestor world transforms including parent -AnchorPoint).
+        getParentSpaceMatrix(time, fallbackZeroScale = false) {
+            const worldM = this.getWorldMatrix(time, fallbackZeroScale);
+            const anchor = this.transform.anchorPoint.getValueAtTime(time);
+            const plusAnchorM = Mat4.translate(Mat4.identity(), [
+                anchor[0] || 0,
+                anchor[1] || 0,
+                this._threeDLayer ? (anchor[2] || 0) : 0
+            ]);
+            return Mat4.multiply(worldM, plusAnchorM);
         }
 
         // Concatenated opacity (layer * parent)
         getWorldOpacity(time) {
             let op = (this.transform.opacity.getValueAtTime(time) || 0) / 100;
-            if (this.parent && this.parent instanceof Layer) {
-                op *= this.parent.getWorldOpacity(time);
+            if (this._parent && this._parent instanceof Layer) {
+                op *= this._parent.getWorldOpacity(time);
             }
             return Math.max(0, Math.min(1, op));
         }
@@ -1815,65 +1991,128 @@
             let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
             let found = false;
 
-            function scanGroup(grp, parentPos = [0, 0], parentScale = [1, 1]) {
+            const mul2D = (m1, m2) => [
+                m1[0] * m2[0] + m1[2] * m2[1],
+                m1[1] * m2[0] + m1[3] * m2[1],
+                m1[0] * m2[2] + m1[2] * m2[3],
+                m1[1] * m2[2] + m1[3] * m2[3],
+                m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+                m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+            ];
+
+            const includePt = (m, x, y) => {
+                const tx = m[0] * x + m[2] * y + m[4];
+                const ty = m[1] * x + m[3] * y + m[5];
+                if (tx < minX) minX = tx;
+                if (tx > maxX) maxX = tx;
+                if (ty < minY) minY = ty;
+                if (ty > maxY) maxY = ty;
+                found = true;
+            };
+
+            const buildGroupMat2D = (tr) => {
+                if (!tr) return [1, 0, 0, 1, 0, 0];
+                const readVal = (prop, def) => {
+                    if (!prop) return def;
+                    const v = prop.getValueAtTime ? prop.getValueAtTime(t) : prop.value;
+                    return (v !== undefined && v !== null) ? v : def;
+                };
+                const ap = readVal(tr.property('Anchor Point') || tr.property('ADBE Vector Anchor Point') || tr.anchorPoint, [0, 0]);
+                const pos = readVal(tr.property('Position') || tr.property('ADBE Vector Position') || tr.position, [0, 0]);
+                const sc = readVal(tr.property('Scale') || tr.property('ADBE Vector Scale') || tr.scale, [100, 100]);
+                const rot = Number(readVal(tr.property('Rotation') || tr.property('ADBE Vector Rotation') || tr.rotation, 0)) || 0;
+                const skew = Number(readVal(tr.property('Skew') || tr.property('ADBE Vector Skew') || tr.skew, 0)) || 0;
+                const skewAxis = Number(readVal(tr.property('Skew Axis') || tr.property('ADBE Vector Skew Axis') || tr.skewAxis, 0)) || 0;
+
+                const px = Array.isArray(pos) ? (pos[0] || 0) : 0;
+                const py = Array.isArray(pos) ? (pos[1] || 0) : 0;
+                const ax = Array.isArray(ap) ? (ap[0] || 0) : 0;
+                const ay = Array.isArray(ap) ? (ap[1] || 0) : 0;
+                const sx = (Array.isArray(sc) && sc[0] !== undefined ? sc[0] : 100) / 100;
+                const sy = (Array.isArray(sc) && sc[1] !== undefined ? sc[1] : 100) / 100;
+
+                // T(pos) * R(rot) * Skew(skew, skewAxis) * S(sx, sy) * T(-anchor)
+                let m = [1, 0, 0, 1, px, py];
+                if (rot !== 0) {
+                    const rad = rot * DEG2RAD;
+                    const c = Math.cos(rad), s = Math.sin(rad);
+                    m = mul2D(m, [c, s, -s, c, 0, 0]);
+                }
+                if (skew !== 0) {
+                    const saRad = skewAxis * DEG2RAD;
+                    const ca = Math.cos(saRad), sa = Math.sin(saRad);
+                    const tanSk = Math.tan(-skew * DEG2RAD);
+                    if (skewAxis !== 0) m = mul2D(m, [ca, sa, -sa, ca, 0, 0]);
+                    m = mul2D(m, [1, 0, tanSk, 1, 0, 0]);
+                    if (skewAxis !== 0) m = mul2D(m, [ca, -sa, sa, ca, 0, 0]);
+                }
+                if (sx !== 1 || sy !== 1) {
+                    m = mul2D(m, [sx, 0, 0, sy, 0, 0]);
+                }
+                if (ax !== 0 || ay !== 0) {
+                    m = mul2D(m, [1, 0, 0, 1, -ax, -ay]);
+                }
+                return m;
+            };
+
+            function scanGroup(grp, parentMat = [1, 0, 0, 1, 0, 0]) {
                 if (!grp || !grp.properties) return;
-                let grpPos = [0, 0];
-                let grpScale = [1, 1];
-                const tr = grp.property ? (grp.property('Transform') || grp.property('ADBE Vector Transform Group')) : null;
-                if (tr) {
-                    const pProp = tr.property('Position') || tr.property('ADBE Vector Position');
-                    const sProp = tr.property('Scale') || tr.property('ADBE Vector Scale');
-                    if (pProp) {
-                        const pv = pProp.getValueAtTime ? pProp.getValueAtTime(t) : pProp.value;
-                        if (Array.isArray(pv)) grpPos = [pv[0], pv[1]];
-                    }
-                    if (sProp) {
-                        const sv = sProp.getValueAtTime ? sProp.getValueAtTime(t) : sProp.value;
-                        if (Array.isArray(sv)) grpScale = [sv[0] / 100, sv[1] / 100];
+                if (grp.enabled === false) return;
+
+                let curMat = parentMat;
+                if (grp instanceof VectorGroup) {
+                    const tr = grp.transform || (grp.property ? (grp.property('Transform') || grp.property('ADBE Vector Transform Group')) : null);
+                    if (tr) {
+                        curMat = mul2D(parentMat, buildGroupMat2D(tr));
                     }
                 }
-                const curX = parentPos[0] + grpPos[0];
-                const curY = parentPos[1] + grpPos[1];
-                const curScaleX = parentScale[0] * grpScale[0];
-                const curScaleY = parentScale[1] * grpScale[1];
 
                 for (let i = 0; i < grp.properties.length; i++) {
                     const p = grp.properties[i];
+                    if (!p || p.enabled === false) continue;
                     if (p instanceof VectorShapeRect) {
                         const szProp = p.property('Size') || p.property('ADBE Vector Rect Size') || p.size;
                         const posProp = p.property('Position') || p.property('ADBE Vector Rect Position') || p.position;
                         const sz = szProp ? (szProp.getValueAtTime ? szProp.getValueAtTime(t) : szProp.value) : [100, 100];
                         const pos = posProp ? (posProp.getValueAtTime ? posProp.getValueAtTime(t) : posProp.value) : [0, 0];
-                        const w = (sz[0] || 0) * curScaleX;
-                        const h = (sz[1] || 0) * curScaleY;
-                        const cx = curX + (pos[0] || 0) * curScaleX;
-                        const cy = curY + (pos[1] || 0) * curScaleY;
-                        minX = Math.min(minX, cx - w / 2); maxX = Math.max(maxX, cx + w / 2);
-                        minY = Math.min(minY, cy - h / 2); maxY = Math.max(maxY, cy + h / 2);
-                        found = true;
+                        const hw = (sz[0] || 0) / 2;
+                        const hh = (sz[1] || 0) / 2;
+                        const cx = pos[0] || 0;
+                        const cy = pos[1] || 0;
+                        includePt(curMat, cx - hw, cy - hh);
+                        includePt(curMat, cx + hw, cy - hh);
+                        includePt(curMat, cx + hw, cy + hh);
+                        includePt(curMat, cx - hw, cy + hh);
                     } else if (p instanceof VectorShapeEllipse) {
                         const szProp = p.property('Size') || p.property('ADBE Vector Ellipse Size') || p.size;
                         const posProp = p.property('Position') || p.property('ADBE Vector Ellipse Position') || p.position;
                         const sz = szProp ? (szProp.getValueAtTime ? szProp.getValueAtTime(t) : szProp.value) : [100, 100];
                         const pos = posProp ? (posProp.getValueAtTime ? posProp.getValueAtTime(t) : posProp.value) : [0, 0];
-                        const w = (sz[0] || 0) * curScaleX;
-                        const h = (sz[1] || 0) * curScaleY;
-                        const cx = curX + (pos[0] || 0) * curScaleX;
-                        const cy = curY + (pos[1] || 0) * curScaleY;
-                        minX = Math.min(minX, cx - w / 2); maxX = Math.max(maxX, cx + w / 2);
-                        minY = Math.min(minY, cy - h / 2); maxY = Math.max(maxY, cy + h / 2);
+                        const rx = (sz[0] || 0) / 2;
+                        const ry = (sz[1] || 0) / 2;
+                        const cx = pos[0] || 0;
+                        const cy = pos[1] || 0;
+                        // Exact analytical bounding box of an affine-transformed ellipse
+                        const tcx = curMat[0] * cx + curMat[2] * cy + curMat[4];
+                        const tcy = curMat[1] * cx + curMat[3] * cy + curMat[5];
+                        const ex = Math.hypot(curMat[0] * rx, curMat[2] * ry);
+                        const ey = Math.hypot(curMat[1] * rx, curMat[3] * ry);
+                        minX = Math.min(minX, tcx - ex); maxX = Math.max(maxX, tcx + ex);
+                        minY = Math.min(minY, tcy - ey); maxY = Math.max(maxY, tcy + ey);
                         found = true;
                     } else if (p instanceof VectorShapeStar) {
                         const rProp = p.property('Outer Radius') || p.property('ADBE Vector Star Outer Radius') || p.outerRadius;
                         const posProp = p.property('Position') || p.property('ADBE Vector Star Position') || p.position;
                         const r = rProp ? (rProp.getValueAtTime ? rProp.getValueAtTime(t) : rProp.value) : 50;
                         const pos = posProp ? (posProp.getValueAtTime ? posProp.getValueAtTime(t) : posProp.value) : [0, 0];
-                        const rx = r * curScaleX;
-                        const ry = r * curScaleY;
-                        const cx = curX + (pos[0] || 0) * curScaleX;
-                        const cy = curY + (pos[1] || 0) * curScaleY;
-                        minX = Math.min(minX, cx - rx); maxX = Math.max(maxX, cx + rx);
-                        minY = Math.min(minY, cy - ry); maxY = Math.max(maxY, cy + ry);
+                        const cx = pos[0] || 0;
+                        const cy = pos[1] || 0;
+                        const tcx = curMat[0] * cx + curMat[2] * cy + curMat[4];
+                        const tcy = curMat[1] * cx + curMat[3] * cy + curMat[5];
+                        const ex = Math.hypot(curMat[0] * r, curMat[2] * r);
+                        const ey = Math.hypot(curMat[1] * r, curMat[3] * r);
+                        minX = Math.min(minX, tcx - ex); maxX = Math.max(maxX, tcx + ex);
+                        minY = Math.min(minY, tcy - ey); maxY = Math.max(maxY, tcy + ey);
                         found = true;
                     } else if (p instanceof VectorShapePath) {
                         const pathProp = p.property('ADBE Vector Shape') || p.property('Path') || p.path;
@@ -1886,11 +2125,7 @@
                             const segCount = (shp.closed && n > 1) ? n : Math.max(0, n - 1);
 
                             verts.forEach(v => {
-                                const vx = curX + v[0] * curScaleX;
-                                const vy = curY + v[1] * curScaleY;
-                                minX = Math.min(minX, vx); maxX = Math.max(maxX, vx);
-                                minY = Math.min(minY, vy); maxY = Math.max(maxY, vy);
-                                found = true;
+                                includePt(curMat, v[0], v[1]);
                             });
 
                             for (let s = 0; s < segCount; s++) {
@@ -1910,16 +2145,22 @@
                                         const b1 = 3 * mu * mu * u;
                                         const b2 = 3 * mu * u * u;
                                         const b3 = u * u * u;
-                                        const bx = curX + (b0 * p0x + b1 * p1x + b2 * p2x + b3 * p3x) * curScaleX;
-                                        const by = curY + (b0 * p0y + b1 * p1y + b2 * p2y + b3 * p3y) * curScaleY;
-                                        minX = Math.min(minX, bx); maxX = Math.max(maxX, bx);
-                                        minY = Math.min(minY, by); maxY = Math.max(maxY, by);
+                                        const bx = b0 * p0x + b1 * p1x + b2 * p2x + b3 * p3x;
+                                        const by = b0 * p0y + b1 * p1y + b2 * p2y + b3 * p3y;
+                                        includePt(curMat, bx, by);
                                     }
                                 }
                             }
                         }
-                    } else if (p instanceof PropertyGroup) {
-                        scanGroup(p, [curX, curY], [curScaleX, curScaleY]);
+                    } else if (p instanceof VectorGroup) {
+                        const subContents = p.contents || p.property('Contents') || p.property('ADBE Vectors Group');
+                        if (subContents) {
+                            const tr = p.transform || p.property('Transform') || p.property('ADBE Vector Transform Group');
+                            const nextMat = tr ? mul2D(curMat, buildGroupMat2D(tr)) : curMat;
+                            scanGroup(subContents, nextMat);
+                        }
+                    } else if (p instanceof PropertyGroup && !(p instanceof VectorTransformGroup)) {
+                        scanGroup(p, curMat);
                     }
                 }
             }
@@ -1927,6 +2168,14 @@
             if (this.contents) scanGroup(this.contents);
 
             if (!found) {
+                if (this.nullLayer) {
+                    return {
+                        top: 0,
+                        left: 0,
+                        width: (typeof this._width === 'number' && this._width > 0) ? this._width : 100,
+                        height: (typeof this._height === 'number' && this._height > 0) ? this._height : 100
+                    };
+                }
                 return { top: 0, left: 0, width: 0, height: 0 };
             }
             return {
@@ -2477,15 +2726,21 @@
                 const glyphHeight = fs * (profile.ascentRatio + profile.descentRatio);
                 const totalH = (lineCount - 1) * effectiveLeading + glyphHeight;
 
-                // In AE Box Text: top is relative to box top [0, 0]
-                const top = Math.max(0, (profile.yOffset || 0));
-                let left = leftIndent;
+                // In AE Box Text: top/left are relative to boxTextPos (defaults to [0, 0])
+                const boxPos = (textDoc && Array.isArray(textDoc.boxTextPos))
+                    ? textDoc.boxTextPos
+                    : (Array.isArray(layer.boxTextPos) ? layer.boxTextPos : [0, 0]);
+                const bx = Number(boxPos[0]) || 0;
+                const by = Number(boxPos[1]) || 0;
+
+                const top = by + Math.max(0, (profile.yOffset || 0));
+                let left = bx + leftIndent;
                 if (normJust === 'center') {
-                    left = Math.max(0, (boxWidth - maxW) / 2);
+                    left = bx + Math.max(0, (boxWidth - maxW) / 2);
                 } else if (normJust === 'right') {
-                    left = Math.max(0, boxWidth - maxW - rightIndent);
+                    left = bx + Math.max(0, boxWidth - maxW - rightIndent);
                 } else {
-                    left = leftIndent + (lines.length > 0 && lines[0].isFirstLine ? firstLineIndent : 0);
+                    left = bx + leftIndent + (lines.length > 0 && lines[0].isFirstLine ? firstLineIndent : 0);
                 }
                 return {
                     top: Math.round(top * 100) / 100,
@@ -2559,6 +2814,14 @@
                 },
                 boxText: {
                     get: () => Boolean(this.boxText || (textDoc && textDoc.boxText)),
+                    configurable: true
+                },
+                boxTextSize: {
+                    get: () => (textDoc && textDoc.boxTextSize) ? textDoc.boxTextSize : this.boxTextSize,
+                    configurable: true
+                },
+                boxTextPos: {
+                    get: () => (textDoc && textDoc.boxTextPos) ? textDoc.boxTextPos : (this.boxTextPos || [0, 0]),
                     configurable: true
                 },
                 pointText: {
@@ -2660,6 +2923,7 @@
             this.strokeColor = [1, 1, 1];
             this.boxText = false;
             this.boxTextSize = null;
+            this.boxTextPos = [0, 0];
 
             // Hook setValue to sync layer properties when TextDocument or string is assigned
             const origSetValue = this.sourceText.setValue.bind(this.sourceText);
@@ -2754,6 +3018,10 @@
                             textDoc.boxText = true;
                             this.boxText = true;
                         }
+                    }
+                    if (val.boxTextPos !== undefined && Array.isArray(val.boxTextPos)) {
+                        textDoc.boxTextPos = [Number(val.boxTextPos[0]) || 0, Number(val.boxTextPos[1]) || 0];
+                        this.boxTextPos = [textDoc.boxTextPos[0], textDoc.boxTextPos[1]];
                     }
                     this.sourceText._baseValue = textDoc;
                     origSetValue(textDoc);
@@ -2862,18 +3130,22 @@
             const w = width || this.comp.width;
             const h = height || this.comp.height;
             const layer = new ShapeLayer(layerName, this.comp);
+            layer._isSolid = true;
             layer.width = w;
             layer.height = h;
 
+            // In native AE, a Solid spans [0..w, 0..h] in layer space with default Anchor Point [w/2, h/2, 0]
             const group = layer.property("Contents").addProperty("ADBE Vector Group");
             group.name = "Solid Plate";
             const rect = group.property("Contents").addProperty("ADBE Vector Shape - Rect");
             rect.property("Size").setValue([w, h]);
+            rect.property("Position").setValue([w / 2, h / 2]);
             const fill = group.property("Contents").addProperty("ADBE Vector Graphic - Fill");
             fill.property("Color").setValue(color || [0.1, 0.1, 0.1]);
 
+            layer.transform.anchorPoint.setValue([w / 2, h / 2, 0]);
             layer.transform.position.setValue([this.comp.width / 2, this.comp.height / 2, 0]);
-            this.push(layer);
+            this.unshift(layer);
             this._notify();
             return layer;
         }
