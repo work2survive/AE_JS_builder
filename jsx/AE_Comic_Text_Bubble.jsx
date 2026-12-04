@@ -280,6 +280,134 @@
         } catch (e) {}
     }
 
+    var DEFAULT_RANDOM_SEED   = 104729;
+    var internalSeedClipboard = "";
+
+    function imul32(a, b) {
+        var ah = (a >>> 16) & 0xffff;
+        var al = a & 0xffff;
+        var bh = (b >>> 16) & 0xffff;
+        var bl = b & 0xffff;
+        return ((al * bl) + (((ah * bl + al * bh) << 16) >>> 0)) | 0;
+    }
+
+    function sanitizeSeedNumber(val, fallback) {
+        var fb = (typeof fallback === "number" && isFinite(fallback)) ? Math.round(Math.abs(fallback)) : DEFAULT_RANDOM_SEED;
+        if (val === undefined || val === null) return fb;
+        if (typeof val === "number" && isFinite(val)) {
+            return Math.abs(Math.round(val)) % 1000000000;
+        }
+        var s = trimStr(String(val));
+        if (!s.length) return fb;
+        var digitsOnly = s.replace(/[^0-9]/g, "");
+        if (digitsOnly.length > 0) {
+            var parsed = parseInt(digitsOnly.substring(0, 9), 10);
+            if (!isNaN(parsed) && isFinite(parsed)) {
+                return Math.abs(parsed) % 1000000000;
+            }
+        }
+        // Deterministic FNV-1a 32-bit fallback if user pastes non-numeric text
+        var h = 2166136261 | 0;
+        for (var i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = imul32(h, 16777619);
+        }
+        return (h >>> 0) % 1000000000;
+    }
+
+    function generateRandomSeedNumber(excludeSeed) {
+        var cur = sanitizeSeedNumber(excludeSeed, DEFAULT_RANDOM_SEED);
+        var next = cur;
+        var guard = 0;
+        while (next === cur && guard < 16) {
+            next = 100000 + Math.floor(Math.random() * 900000);
+            guard++;
+        }
+        if (next === cur) next = (cur + 137951) % 900000 + 100000;
+        return next;
+    }
+
+    function seededRandomUnit(seedNum, channelId, indexA, indexB) {
+        var s = sanitizeSeedNumber(seedNum, DEFAULT_RANDOM_SEED) | 0;
+        var h = (s ^ imul32(((channelId | 0) + 1), 0x9E3779B1)) | 0;
+        h = imul32(h ^ (((indexA | 0) + 1) + 0x85EBCA6B), 0xC2B2AE35);
+        h = imul32(h ^ (((indexB | 0) + 1) + 0x27D4EB2F), 0x165667B1);
+        h = (h ^ (h >>> 15)) | 0;
+        h = imul32(h, 0x2C1B3C6D);
+        h = (h ^ (h >>> 12)) | 0;
+        h = imul32(h, 0x297A2D39);
+        var u = (h ^ (h >>> 15)) >>> 0;
+        return u / 4294967296.0;
+    }
+
+    function seededRandomSigned(seedNum, channelId, indexA, indexB) {
+        return seededRandomUnit(seedNum, channelId, indexA, indexB) * 2.0 - 1.0;
+    }
+
+    function copySeedToClipboard(seedVal) {
+        var cleanStr = String(sanitizeSeedNumber(seedVal, DEFAULT_RANDOM_SEED));
+        internalSeedClipboard = cleanStr;
+        try {
+            if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+                navigator.clipboard.writeText(cleanStr);
+                return cleanStr;
+            }
+        } catch (eNav) {}
+        try {
+            if (typeof document !== "undefined" && typeof document.execCommand === "function" && document.body && document.body.appendChild) {
+                var ta = document.createElement("textarea");
+                ta.value = cleanStr;
+                document.body.appendChild(ta);
+                if (typeof ta.select === "function") ta.select();
+                document.execCommand("copy");
+                document.body.removeChild(ta);
+                return cleanStr;
+            }
+        } catch (eDom) {}
+        try {
+            if (typeof system !== "undefined" && system.callSystem) {
+                if ($.os && $.os.indexOf("Windows") !== -1) {
+                    system.callSystem('cmd.exe /c echo|set /p="' + cleanStr + '"|clip');
+                } else {
+                    system.callSystem('printf "%s" "' + cleanStr + '" | pbcopy');
+                }
+            }
+        } catch (eSys) {}
+        return cleanStr;
+    }
+
+    function readSeedFromClipboard(onResult) {
+        try {
+            if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+                var p = navigator.clipboard.readText();
+                if (p && typeof p.then === "function") {
+                    p.then(function (txt) {
+                        var candidate = (txt && trimStr(txt).length > 0) ? trimStr(txt) : internalSeedClipboard;
+                        onResult(candidate);
+                    }, function () {
+                        onResult(internalSeedClipboard);
+                    });
+                    return;
+                }
+            }
+        } catch (eNavR) {}
+        try {
+            if (typeof system !== "undefined" && system.callSystem) {
+                var out = "";
+                if ($.os && $.os.indexOf("Windows") !== -1) {
+                    out = system.callSystem('powershell -NoProfile -Command "Get-Clipboard"');
+                } else {
+                    out = system.callSystem("pbpaste");
+                }
+                if (out && trimStr(out).length > 0) {
+                    onResult(trimStr(out));
+                    return;
+                }
+            }
+        } catch (eSysR) {}
+        onResult(internalSeedClipboard);
+    }
+
     // -------------------------------------------------------------------------
     // 2. Preset System (Built-in Defaults + Store, Rename, Delete, Open, Download)
     // -------------------------------------------------------------------------
@@ -773,6 +901,7 @@
             wobblyWaves: Math.round(clampNum(rawWWaves, 0, 36, defaultWWaves)),
             wobblyDepth: Math.round(clampNum(rawWDepth, 0, 50, defaultWDepth)),
             wobblyWidthRand: Math.round(clampNum(rawWRand !== undefined ? rawWRand : 65, 0, 100, 65)),
+            randomSeed: sanitizeSeedNumber(raw.randomSeed, DEFAULT_RANDOM_SEED),
             tailStyle: (raw.tailStyle === "none" || raw.tailStyle === "line" || raw.tailStyle === "triangle" || raw.tailStyle === "curved_triangle" || raw.tailStyle === "lightning" || raw.tailStyle === "clouds") ? raw.tailStyle : def.tailStyle,
             tailPlacementMode: (raw.tailPlacementMode === "target") ? "target" : "perimeter",
             tailTargetSnapTip: (raw.tailTargetSnapTip !== undefined) ? Boolean(raw.tailTargetSnapTip) : true,
@@ -2192,16 +2321,16 @@
      *   - When randPct == 0: exact constant visual chord width across every puff/spike.
      *   - When randPct > 0: deterministic randomized widths preserving exact `count`.
      */
-    function computeIntervalWeights(count, randPct, salt) {
+    function computeIntervalWeights(count, randPct, salt, seedVal) {
         var r = clampNum(randPct, 0, 100, 0) / 100.0;
+        var sNum = sanitizeSeedNumber(seedVal, DEFAULT_RANDOM_SEED);
+        var chan = Math.round((salt || 0) * 10);
         var weights = [];
         var i;
         for (i = 0; i < count; i++) {
             var w = 1.0;
             if (r > 1e-4) {
-                var seed = Math.sin((i + 1) * 12.9898 + count * 78.233 + (salt || 0)) * 43758.5453;
-                var frac = seed - Math.floor(seed); // [0, 1)
-                var signed = frac * 2.0 - 1.0;      // [-1, 1)
+                var signed = seededRandomSigned(sNum, chan, i + 1, count);
                 w = Math.max(0.18, 1.0 + 0.80 * r * signed);
             }
             weights.push(w);
@@ -2209,12 +2338,12 @@
         return weights;
     }
 
-    function computePerimeterIntervals(baseSegs, count, randPct, salt, startU, remSpanU) {
+    function computePerimeterIntervals(baseSegs, count, randPct, salt, startU, remSpanU, seedVal) {
         var sU = (typeof startU === "number") ? (((startU % 1) + 1) % 1) : 0.0;
         var rSpan = (typeof remSpanU === "number") ? Math.max(0.05, Math.min(1.0, remSpanU)) : 1.0;
         var isFullLoop = (rSpan >= 0.999999);
 
-        var weights = computeIntervalWeights(count, randPct, salt);
+        var weights = computeIntervalWeights(count, randPct, salt, seedVal);
         var sumW = 0;
         var i, iter;
         for (i = 0; i < count; i++) sumW += weights[i];
@@ -2843,6 +2972,7 @@
         var waves     = Math.round(clampNum(rawW, 0, 36, 0));
         var wDepthPct = clampNum(rawD, 0, 50, 0);
         var wRandPct  = clampNum(rawR !== undefined ? rawR : 65, 0, 100, 65);
+        var seedVal   = sanitizeSeedNumber(cfg.randomSeed, DEFAULT_RANDOM_SEED);
 
         if (waves <= 0 || wDepthPct <= 0.01) {
             return baseSegs;
@@ -2880,7 +3010,7 @@
         // CASE A: Smooth closed contour (no sharp vertices)
         if (sharpIdx.length === 0) {
             var numPts = Math.max(4, waves * 2);
-            var uWaves = computePerimeterIntervals(baseSegs, numPts, wRandPct, 31.7);
+            var uWaves = computePerimeterIntervals(baseSegs, numPts, wRandPct, 31.7, 0.0, 1.0, seedVal);
             var evals = [];
             var wi;
             for (wi = 0; wi < numPts; wi++) {
@@ -2896,8 +3026,7 @@
 
                 var ampMod = 1.0;
                 if (rFrac > 1e-4) {
-                    var aSeed = Math.sin((wi + 1) * 41.317 + waves * 19.73 + 7.13) * 43758.5453;
-                    var aSigned = (aSeed - Math.floor(aSeed)) * 2.0 - 1.0;
+                    var aSigned = seededRandomSigned(seedVal, 413, wi + 1, waves);
                     ampMod = Math.max(0.20, 1.0 + 0.65 * rFrac * aSigned);
                 }
 
@@ -3031,9 +3160,8 @@
             for (k = 0; k < nInt; k++) {
                 var wk = 1.0;
                 if (rFrac > 1e-4) {
-                    var sd = Math.sin((globalWaveIdx + k + 1) * 17.371 + waves * 53.19 + c * 11.7) * 43758.5453;
-                    var fr = sd - Math.floor(sd);
-                    wk = Math.max(0.25, 1.0 + 0.72 * rFrac * (fr * 2.0 - 1.0));
+                    var sgnW = seededRandomSigned(seedVal, 174, globalWaveIdx + k + 1, c * 131 + waves);
+                    wk = Math.max(0.25, 1.0 + 0.72 * rFrac * sgnW);
                 }
                 wArr.push(wk);
                 wSum += wk;
@@ -3064,8 +3192,7 @@
                         var spanEst = ch.len / nInt;
                         var aModC = 1.0;
                         if (rFrac > 1e-4) {
-                            var asC = Math.sin((globalWaveIdx + 1) * 41.317 + waves * 19.73 + 7.13) * 43758.5453;
-                            aModC = Math.max(0.25, 1.0 + 0.60 * rFrac * ((asC - Math.floor(asC)) * 2.0 - 1.0));
+                            aModC = Math.max(0.25, 1.0 + 0.60 * rFrac * seededRandomSigned(seedVal, 413, globalWaveIdx + 1, waves));
                         }
                         var sgnC = (globalWaveIdx % 2 === 0) ? 1.0 : -1.0;
                         globalWaveIdx++;
@@ -3105,8 +3232,7 @@
 
                     var aModS = 1.0;
                     if (rFrac > 1e-4) {
-                        var asS = Math.sin((globalWaveIdx + 1) * 41.317 + waves * 19.73 + 7.13) * 43758.5453;
-                        aModS = Math.max(0.20, 1.0 + 0.65 * rFrac * ((asS - Math.floor(asS)) * 2.0 - 1.0));
+                        aModS = Math.max(0.20, 1.0 + 0.65 * rFrac * seededRandomSigned(seedVal, 413, globalWaveIdx + 1, waves));
                     }
                     var sgnS = (globalWaveIdx % 2 === 0) ? 1.0 : -1.0;
                     globalWaveIdx++;
@@ -3311,6 +3437,7 @@
         var waves     = Math.round(clampNum(rawW, 0, 36, 0));
         var wDepthPct = clampNum(rawD, 0, 50, 0);
         var wRandPct  = clampNum(rawR !== undefined ? rawR : 65, 0, 100, 65);
+        var seedVal   = sanitizeSeedNumber(cfg.randomSeed, DEFAULT_RANDOM_SEED);
 
         if (waves <= 0 || wDepthPct <= 0.01) {
             return segs;
@@ -3388,8 +3515,7 @@
             for (k = 0; k < nInt; k++) {
                 var wk = 1.0;
                 if (rFrac > 1e-4) {
-                    var sd = Math.sin((globalWaveIdx + k + 1) * 17.371 + waves * 53.19 + c * 11.7) * 43758.5453;
-                    wk = Math.max(0.25, 1.0 + 0.72 * rFrac * ((sd - Math.floor(sd)) * 2.0 - 1.0));
+                    wk = Math.max(0.25, 1.0 + 0.72 * rFrac * seededRandomSigned(seedVal, 174, globalWaveIdx + k + 1, c * 131 + waves));
                 }
                 wArr.push(wk);
                 wSum += wk;
@@ -3413,8 +3539,7 @@
                         var spanEst = ch.len / nInt;
                         var aModC = 1.0;
                         if (rFrac > 1e-4) {
-                            var asC = Math.sin((globalWaveIdx + 1) * 41.317 + waves * 19.73 + 7.13) * 43758.5453;
-                            aModC = Math.max(0.25, 1.0 + 0.60 * rFrac * ((asC - Math.floor(asC)) * 2.0 - 1.0));
+                            aModC = Math.max(0.25, 1.0 + 0.60 * rFrac * seededRandomSigned(seedVal, 413, globalWaveIdx + 1, waves));
                         }
                         var sgnC = (globalWaveIdx % 2 === 0) ? 1.0 : -1.0;
                         globalWaveIdx++;
@@ -3453,8 +3578,7 @@
 
                     var aModS = 1.0;
                     if (rFrac > 1e-4) {
-                        var asS = Math.sin((globalWaveIdx + 1) * 41.317 + waves * 19.73 + 7.13) * 43758.5453;
-                        aModS = Math.max(0.20, 1.0 + 0.65 * rFrac * ((asS - Math.floor(asS)) * 2.0 - 1.0));
+                        aModS = Math.max(0.20, 1.0 + 0.65 * rFrac * seededRandomSigned(seedVal, 413, globalWaveIdx + 1, waves));
                     }
                     var sgnS = (globalWaveIdx % 2 === 0) ? 1.0 : -1.0;
                     globalWaveIdx++;
@@ -3556,13 +3680,14 @@
         var isFull = (remSpanU === undefined || remSpanU >= 0.999999);
         var sU = (typeof startU === "number") ? (((startU % 1) + 1) % 1) : 0.0;
         var rSpan = isFull ? 1.0 : Math.max(0.05, Math.min(1.0, remSpanU));
+        var seedVal = sanitizeSeedNumber(cfg.randomSeed, DEFAULT_RANDOM_SEED);
         var segs = [];
 
         if (geom === "cloud") {
             var puffs = Math.max(6, Math.min(30, Math.round(cfg.cloudPuffs || 12)));
             var depthPct = clampNum(cfg.cloudDepth, 10, 120, 42);
             var puffRand = clampNum(cfg.cloudWidthRand, 0, 100, 0);
-            var uPuffs = computePerimeterIntervals(baseSegs, puffs, puffRand, 17.3, sU, rSpan);
+            var uPuffs = computePerimeterIntervals(baseSegs, puffs, puffRand, 17.3, sU, rSpan, seedVal);
             var cusps = [];
             var ci;
             for (ci = 0; ci <= puffs; ci++) {
@@ -3596,7 +3721,7 @@
         var spikes = Math.max(6, Math.min(40, Math.round(cfg.spikeCount || 18)));
         var sDepthPct = clampNum(cfg.spikeDepth, 15, 220, 85);
         var spikeRand = clampNum(cfg.spikeWidthRand, 0, 100, 0);
-        var uSpikes = computePerimeterIntervals(baseSegs, spikes, spikeRand, 53.7, sU, rSpan);
+        var uSpikes = computePerimeterIntervals(baseSegs, spikes, spikeRand, 53.7, sU, rSpan, seedVal);
         var valleys = [];
         var si;
         for (si = 0; si <= spikes; si++) {
@@ -4830,7 +4955,8 @@
                 ? clampNum(cfg.cloudWidthRand, 0, 100, 0)
                 : clampNum(cfg.spikeWidthRand, 0, 100, 0);
             var saltVal = (geom === "cloud") ? 17.3 : 53.7;
-            var wArr = computeIntervalWeights(countItems, randVal, saltVal);
+            var dynSeed = sanitizeSeedNumber(cfg.randomSeed, DEFAULT_RANDOM_SEED);
+            var wArr = computeIntervalWeights(countItems, randVal, saltVal, dynSeed);
             var wParts = [];
             for (var wi = 0; wi < wArr.length; wi++) {
                 wParts.push(String(Math.round(wArr[wi] * 10000) / 10000));
@@ -7083,7 +7209,142 @@
         chkLinkReadTime.onClick = syncInOutControlsVisibility;
 
         // ---------------------------------------------------------------------
-        // TAB 5: TIPS (Companion Scripts, Workflow Tips & GitHub Updates)
+        // TAB 5: SEED (Unified Random Seed — Copy, Paste & Re-Shuffle)
+        // ---------------------------------------------------------------------
+        var tabSeed = tabs.add("tab", undefined, "Seed");
+        tabSeed.orientation = "column";
+        tabSeed.alignChildren = ["fill", "top"];
+        tabSeed.spacing = 5;
+        tabSeed.margins = 6;
+
+        var pnlSeedMain = tabSeed.add("panel", undefined, "Unified Random Seed");
+        pnlSeedMain.orientation = "column";
+        pnlSeedMain.alignChildren = ["fill", "top"];
+        pnlSeedMain.spacing = 6;
+        pnlSeedMain.margins = [8, 10, 8, 8];
+
+        var lblSeedIntro = pnlSeedMain.add(
+            "statictext",
+            undefined,
+            "Unifies all random elements in this script under a single reproducible seed number:",
+            { multiline: true }
+        );
+        lblSeedIntro.alignment = ["fill", "top"];
+
+        var grpSeedInputRow = pnlSeedMain.add("group");
+        grpSeedInputRow.orientation = "row";
+        grpSeedInputRow.alignment = ["fill", "center"];
+        grpSeedInputRow.spacing = 6;
+
+        var lblSeedField = grpSeedInputRow.add("statictext", undefined, "Seed:");
+        lblSeedField.preferredSize = [42, -1];
+
+        var edtSeed = grpSeedInputRow.add("edittext", undefined, String(DEFAULT_RANDOM_SEED));
+        edtSeed.alignment = ["fill", "center"];
+        edtSeed.preferredSize = [110, 24];
+        edtSeed.helpTip = "Current unified random seed (0 - 999999999). Type or copy/paste (Ctrl+C / Ctrl+V) any seed number.";
+
+        var btnCopySeed = grpSeedInputRow.add("button", undefined, "Copy");
+        btnCopySeed.preferredSize = [54, 24];
+        btnCopySeed.helpTip = "Copy current seed number to clipboard.";
+
+        var btnPasteSeed = grpSeedInputRow.add("button", undefined, "Paste");
+        btnPasteSeed.preferredSize = [54, 24];
+        btnPasteSeed.helpTip = "Paste a seed number from clipboard.";
+
+        var btnReshuffleSeed = pnlSeedMain.add("button", undefined, "Re-Shuffle Seed");
+        btnReshuffleSeed.alignment = ["fill", "center"];
+        btnReshuffleSeed.preferredSize = [-1, 28];
+        btnReshuffleSeed.helpTip = "Generate a new random seed and reshuffle all randomized puffs, spikes, and wobbly waves.";
+
+        var chkAutoApplySeed = pnlSeedMain.add("checkbox", undefined, "Auto-Update Active Balloon on Seed Change");
+        chkAutoApplySeed.value = true;
+        chkAutoApplySeed.helpTip = "When checked, Re-Shuffle or Paste immediately updates an existing Comic Balloon on the selected layer.";
+
+        var pnlSeedScope = tabSeed.add("panel", undefined, "Unified Seed Scope");
+        pnlSeedScope.orientation = "column";
+        pnlSeedScope.alignChildren = ["fill", "top"];
+        pnlSeedScope.spacing = 3;
+        pnlSeedScope.margins = [8, 10, 8, 8];
+
+        var lblSeedItem1 = pnlSeedScope.add("statictext", undefined, "• Cloud Shape: Puff Width Randomizer");
+        lblSeedItem1.alignment = ["fill", "top"];
+        var lblSeedItem2 = pnlSeedScope.add("statictext", undefined, "• Explosion / Shout: Spike Width Randomizer");
+        lblSeedItem2.alignment = ["fill", "top"];
+        var lblSeedItem3 = pnlSeedScope.add("statictext", undefined, "• Wobbly & Universal Wobbly: Wave Widths & Depths");
+        lblSeedItem3.alignment = ["fill", "top"];
+        var lblSeedHint = pnlSeedScope.add(
+            "statictext",
+            undefined,
+            "Copy & paste the same seed across balloons for identical randomness, or Re-Shuffle for a unique variation.",
+            { multiline: true }
+        );
+        lblSeedHint.alignment = ["fill", "top"];
+
+        function commitSeedValue(nextSeedRaw, reasonLabel) {
+            var cleanSeed = sanitizeSeedNumber(nextSeedRaw, DEFAULT_RANDOM_SEED);
+            edtSeed.text = String(cleanSeed);
+            refreshPreviewCanvas();
+
+            if (chkAutoApplySeed.value) {
+                var ctxNow = resolveTargetContext(false);
+                var hasActiveBalloon = Boolean(
+                    ctxNow && (ctxNow.mode === "precomp" || (ctxNow.mode === "text" && ctxNow.balloonLayer))
+                );
+                if (hasActiveBalloon) {
+                    var appRefS = (typeof app !== "undefined") ? app : globalObj.app;
+                    if (appRefS && typeof appRefS.beginUndoGroup === "function") {
+                        appRefS.beginUndoGroup(SCRIPT_NAME + ": " + (reasonLabel || "Update Seed"));
+                    }
+                    try {
+                        executeBuildOrUpdate(collectUIConfig(), pendingHex);
+                        lblStatus.text = (reasonLabel || "Seed") + ": " + cleanSeed + " (applied to active balloon).";
+                        return cleanSeed;
+                    } catch (eSeedUpd) {
+                    } finally {
+                        if (appRefS && typeof appRefS.endUndoGroup === "function") {
+                            appRefS.endUndoGroup();
+                        }
+                    }
+                }
+            }
+            lblStatus.text = (reasonLabel || "Seed set to") + ": " + cleanSeed;
+            return cleanSeed;
+        }
+
+        edtSeed.onChange = function () {
+            commitSeedValue(edtSeed.text, "Seed updated");
+        };
+
+        btnCopySeed.onClick = function () {
+            var cleanStr = copySeedToClipboard(edtSeed.text);
+            edtSeed.text = cleanStr;
+            try {
+                edtSeed.active = true;
+                if (edtSeed.domElement && typeof edtSeed.domElement.select === "function") {
+                    edtSeed.domElement.select();
+                }
+            } catch (eSelS) {}
+            lblStatus.text = "Copied seed " + cleanStr + " to clipboard.";
+        };
+
+        btnPasteSeed.onClick = function () {
+            readSeedFromClipboard(function (clipTxt) {
+                if (!clipTxt || !trimStr(String(clipTxt)).length) {
+                    lblStatus.text = "Clipboard is empty — paste directly into the Seed box (Ctrl+V / Cmd+V).";
+                    return;
+                }
+                commitSeedValue(clipTxt, "Pasted seed");
+            });
+        };
+
+        btnReshuffleSeed.onClick = function () {
+            var nextSeed = generateRandomSeedNumber(edtSeed.text);
+            commitSeedValue(nextSeed, "Re-Shuffled seed");
+        };
+
+        // ---------------------------------------------------------------------
+        // TAB 6: TIPS (Companion Scripts, Workflow Tips & GitHub Updates)
         // ---------------------------------------------------------------------
         var tabTips = tabs.add("tab", undefined, "Tips");
         tabTips.orientation = "column";
@@ -7273,6 +7534,7 @@
                 wobblyWaves: Math.round(ctrlWobblyWaves.getValue()),
                 wobblyDepth: ctrlWobblyDepth.getValue(),
                 wobblyWidthRand: ctrlWobblyWidthRand.getValue(),
+                randomSeed: sanitizeSeedNumber(edtSeed.text, DEFAULT_RANDOM_SEED),
                 tailStyle: TAIL_KEYS[tIdx] || "triangle",
                 tailPlacementMode: TAIL_PLACEMENT_KEYS[pIdx] || "perimeter",
                 tailTargetSnapTip: true,
@@ -7338,6 +7600,11 @@
             ctrlWobblyWaves.setValue(c.wobblyWaves, false);
             ctrlWobblyDepth.setValue(c.wobblyDepth, false);
             ctrlWobblyWidthRand.setValue(c.wobblyWidthRand, false);
+            if (rawCfg && rawCfg.randomSeed !== undefined) {
+                edtSeed.text = String(c.randomSeed);
+            } else {
+                edtSeed.text = String(sanitizeSeedNumber(edtSeed.text, DEFAULT_RANDOM_SEED));
+            }
 
             ctrlTailPos.setValue(c.tailPosition, false);
             ctrlTailWidth.setValue(c.tailStartWidth, false);
@@ -7395,6 +7662,7 @@
                 wobblyWaves: cfg.wobblyWaves,
                 wobblyDepth: cfg.wobblyDepth,
                 wobblyWidthRand: cfg.wobblyWidthRand,
+                randomSeed: cfg.randomSeed,
                 _isPreviewIcon: true
             };
 
