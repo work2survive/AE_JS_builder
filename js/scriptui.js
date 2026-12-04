@@ -616,6 +616,12 @@
             const span = document.createElement('span');
             span.className = 'scriptui-statictext';
             this.applyCommonStyles(span);
+            if ((this.properties && this.properties.multiline) || (this._text && this._text.includes('\n'))) {
+                span.style.whiteSpace = 'pre-wrap';
+                span.style.overflow = 'visible';
+                span.style.textOverflow = 'clip';
+                span.style.lineHeight = '15px';
+            }
             if (this._text && (this._text.includes('🔵') || this._text.includes('🟡'))) {
                 span.style.color = '#64b5f6';
                 span.style.fontWeight = '600';

@@ -52,7 +52,12 @@
     var SCRIPT_NAME    = "AE Comic Text Bubble";
     var SCRIPT_VERSION = "v2.1.0";
     var REPO_URL       = "https://github.com/work2survive/AE-comic-text-bubble";
+    var ISSUES_URL     = "https://github.com/work2survive/AE-comic-text-bubble/issues";
     var LIVE_DEMO_URL  = "https://work2survive.github.io/AE_JS_builder/?jsx=AE_Comic_Text_Bubble.jsx&autobuild=true";
+
+    var COMPANION_EMOJIS_URL    = "https://github.com/work2survive/AE-replace-color-emojis";
+    var COMPANION_HIGHLIGHT_URL = "https://github.com/work2survive/AE-Text-Highlight";
+    var COMPANION_WRAP_URL      = "https://github.com/work2survive/AE-advanced-text-wrap";
 
     var BALLOON_LAYER_TAG    = "AE_COMIC_BALLOON_SHAPE";
     var BALLOON_LAYER_NAME   = "Comic Balloon";
@@ -7076,6 +7081,127 @@
 
         ddAnimStyle.onChange = syncInOutControlsVisibility;
         chkLinkReadTime.onClick = syncInOutControlsVisibility;
+
+        // ---------------------------------------------------------------------
+        // TAB 5: TIPS (Companion Scripts, Workflow Tips & GitHub Updates)
+        // ---------------------------------------------------------------------
+        var tabTips = tabs.add("tab", undefined, "Tips");
+        tabTips.orientation = "column";
+        tabTips.alignChildren = ["fill", "top"];
+        tabTips.spacing = 5;
+        tabTips.margins = 6;
+
+        var pnlCompanions = tabTips.add("panel", undefined, "Combine with Companion Scripts");
+        pnlCompanions.orientation = "column";
+        pnlCompanions.alignChildren = ["fill", "top"];
+        pnlCompanions.spacing = 4;
+        pnlCompanions.margins = [7, 9, 7, 6];
+
+        var lblCompIntro = pnlCompanions.add(
+            "statictext",
+            undefined,
+            "Use in combination with these scripts for even better results (child layers stay linked & precomposed automatically):",
+            { multiline: true }
+        );
+        lblCompIntro.alignment = ["fill", "top"];
+
+        function bindClickableLink(ctrl, targetUrl) {
+            if (!ctrl || !targetUrl) return;
+            ctrl.helpTip = targetUrl;
+            ctrl.onClick = function () { openExternalUrl(targetUrl); };
+            if (typeof ctrl.addEventListener === "function") {
+                try {
+                    ctrl.addEventListener("mousedown", function () { openExternalUrl(targetUrl); });
+                } catch (eEv) {}
+            }
+        }
+
+        function addCompanionCard(parentContainer, scriptTitle, tipSummary, targetUrl) {
+            var grpCard = parentContainer.add("group");
+            grpCard.orientation = "column";
+            grpCard.alignChildren = ["fill", "top"];
+            grpCard.spacing = 1;
+
+            var rowTop = grpCard.add("group");
+            rowTop.orientation = "row";
+            rowTop.alignment = ["fill", "center"];
+            rowTop.spacing = 6;
+
+            var lblTitle = rowTop.add("statictext", undefined, "• " + scriptTitle + " — " + tipSummary);
+            lblTitle.alignment = ["fill", "center"];
+            lblTitle.helpTip = scriptTitle + ": " + tipSummary + "\n" + targetUrl;
+
+            var btnOpen = rowTop.add("button", undefined, "GitHub");
+            btnOpen.preferredSize = [58, 20];
+            btnOpen.helpTip = "Open " + targetUrl;
+            btnOpen.onClick = function () { openExternalUrl(targetUrl); };
+
+            var lblUrl = grpCard.add("statictext", undefined, "   " + targetUrl);
+            lblUrl.alignment = ["fill", "top"];
+            bindClickableLink(lblUrl, targetUrl);
+        }
+
+        addCompanionCard(
+            pnlCompanions,
+            "AE-advanced-text-wrap",
+            "Balance & contour lines before building",
+            COMPANION_WRAP_URL
+        );
+        addCompanionCard(
+            pnlCompanions,
+            "AE-Text-Highlight",
+            "Highlight key words behind dialogue",
+            COMPANION_HIGHLIGHT_URL
+        );
+        addCompanionCard(
+            pnlCompanions,
+            "AE-replace-color-emojis",
+            "Crisp vector color emojis inside bubbles",
+            COMPANION_EMOJIS_URL
+        );
+
+        var pnlWorkflowTips = tabTips.add("panel", undefined, "Best-Practice Workflow Tips");
+        pnlWorkflowTips.orientation = "column";
+        pnlWorkflowTips.alignChildren = ["fill", "top"];
+        pnlWorkflowTips.spacing = 2;
+        pnlWorkflowTips.margins = [7, 9, 7, 6];
+
+        var tip1 = pnlWorkflowTips.add("statictext", undefined, "1. Order: Wrap text -> Add highlights / emojis -> Build Balloon.");
+        tip1.alignment = ["fill", "top"];
+        var tip2 = pnlWorkflowTips.add("statictext", undefined, "2. Tail Aiming: Use '2. Null Object Target' to drag tail tips live.");
+        tip2.alignment = ["fill", "top"];
+        var tip3 = pnlWorkflowTips.add("statictext", undefined, "3. Custom Rigs: Read 'Bubble Status' (0..5) effect in expressions.");
+        tip3.alignment = ["fill", "top"];
+
+        var pnlRepoLinks = tabTips.add("panel", undefined, "Updates & Feature Requests");
+        pnlRepoLinks.orientation = "column";
+        pnlRepoLinks.alignChildren = ["fill", "top"];
+        pnlRepoLinks.spacing = 4;
+        pnlRepoLinks.margins = [7, 9, 7, 6];
+
+        var lblRepoDesc = pnlRepoLinks.add("statictext", undefined, "For updates, new features, or bug reports, visit the GitHub repository:");
+        lblRepoDesc.alignment = ["fill", "top"];
+
+        var lblMainRepoUrl = pnlRepoLinks.add("statictext", undefined, REPO_URL);
+        lblMainRepoUrl.alignment = ["fill", "top"];
+        bindClickableLink(lblMainRepoUrl, REPO_URL);
+
+        var grpRepoBtns = pnlRepoLinks.add("group");
+        grpRepoBtns.orientation = "row";
+        grpRepoBtns.alignment = ["fill", "top"];
+        grpRepoBtns.spacing = 6;
+
+        var btnRepoMain = grpRepoBtns.add("button", undefined, "GitHub Repository");
+        btnRepoMain.alignment = ["fill", "center"];
+        btnRepoMain.preferredSize = [-1, 24];
+        btnRepoMain.helpTip = REPO_URL;
+        btnRepoMain.onClick = function () { openExternalUrl(REPO_URL); };
+
+        var btnRepoIssues = grpRepoBtns.add("button", undefined, "Updates / Requests");
+        btnRepoIssues.alignment = ["fill", "center"];
+        btnRepoIssues.preferredSize = [-1, 24];
+        btnRepoIssues.helpTip = ISSUES_URL;
+        btnRepoIssues.onClick = function () { openExternalUrl(ISSUES_URL); };
 
         tabs.selection = tabBalloon;
 
