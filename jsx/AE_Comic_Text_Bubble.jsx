@@ -1084,16 +1084,13 @@
                 try {
                     var exW = (existing.width && existing.width > 0 && existing.width <= 250) ? existing.width : 0;
                     var exH = (existing.height && existing.height > 0 && existing.height <= 250) ? existing.height : 0;
-                    var exAp = existing.property("Transform").property("Anchor Point");
-                    if (exAp) {
-                        exAp.setValue([exW * 0.5, exH * 0.5]);
-                    }
+                    setLayerAnchorSafe(existing, exW * 0.5, exH * 0.5, 0);
                 } catch (eExAp) {}
                 return existing;
             }
             // Migrate legacy shape guide layer to real Null Object at the exact same Position
             try {
-                var oldP = existing.property("Transform").property("Position").value;
+                var oldP = getLayerPositionValue(existing);
                 if (oldP && oldP.length >= 2) {
                     spawnPos = [oldP[0], oldP[1]];
                 }
@@ -1111,7 +1108,6 @@
         try { gLayer.threeDLayer = false; } catch (eG3D) {}
         try { gLayer.enabled = true; } catch (eGE2) {}
 
-        var gTr = gLayer.property("Transform");
         var apX = 0, apY = 0;
         var scVal = 100;
         try {
@@ -1121,12 +1117,13 @@
                 if (gLayer.width > 60) scVal = 38;
             }
         } catch (eNDim) {}
-        gTr.property("Anchor Point").setValue([apX, apY]);
-        gTr.property("Position").setValue([spawnPos[0], spawnPos[1]]);
-        gTr.property("Scale").setValue([scVal, scVal]);
+        setLayerAnchorSafe(gLayer, apX, apY, 0);
+        setLayerPositionSafe(gLayer, spawnPos[0], spawnPos[1], 0);
+        setLayerScaleSafe(gLayer, scVal, scVal, 100);
 
         if (refLayerAbove) {
             try { gLayer.moveBefore(refLayerAbove); } catch (eGMv) {}
+            gLayer = findTargetGuideLayer(comp, code) || gLayer;
         }
         return gLayer;
     }
@@ -1409,14 +1406,151 @@
         return { left: -120, top: -40, width: 240, height: 80 };
     }
 
+    function getTransformGroup(layer) {
+        if (!layer) return null;
+        try {
+            var tr = layer.property("ADBE Transform Group") || layer.property("Transform") || layer.transform;
+            if (tr) return tr;
+        } catch (e) {}
+        return layer.transform || null;
+    }
+
+    function getAnchorProp(layer) {
+        var tr = getTransformGroup(layer);
+        if (!tr) return null;
+        return tr.property("ADBE Anchor Point") || tr.property("Anchor Point") || tr.anchorPoint || null;
+    }
+
+    function getPositionProp(layer) {
+        var tr = getTransformGroup(layer);
+        if (!tr) return null;
+        return tr.property("ADBE Position") || tr.property("Position") || tr.position || null;
+    }
+
+    function getScaleProp(layer) {
+        var tr = getTransformGroup(layer);
+        if (!tr) return null;
+        return tr.property("ADBE Scale") || tr.property("Scale") || tr.scale || null;
+    }
+
+    function getRotationProp(layer) {
+        var tr = getTransformGroup(layer);
+        if (!tr) return null;
+        return tr.property("ADBE Rotate Z") || tr.property("Rotation") || tr.property("Z Rotation") || tr.rotation || tr.zRotation || null;
+    }
+
+    function getOrientationProp(layer) {
+        var tr = getTransformGroup(layer);
+        if (!tr) return null;
+        return tr.property("ADBE Orientation") || tr.property("Orientation") || tr.orientation || null;
+    }
+
+    function getOpacityProp(layer) {
+        var tr = getTransformGroup(layer);
+        if (!tr) return null;
+        return tr.property("ADBE Opacity") || tr.property("Opacity") || tr.opacity || null;
+    }
+
+    function getLayerPositionValue(layer) {
+        var tr = getTransformGroup(layer);
+        var posProp = getPositionProp(layer);
+        try {
+            if (posProp && posProp.dimensionsSeparated && tr) {
+                var xp = tr.property("ADBE Position_0") || tr.property("X Position");
+                var yp = tr.property("ADBE Position_1") || tr.property("Y Position");
+                var zp = tr.property("ADBE Position_2") || tr.property("Z Position");
+                return [
+                    xp ? (xp.value || 0) : 0,
+                    yp ? (yp.value || 0) : 0,
+                    zp ? (zp.value || 0) : 0
+                ];
+            }
+            if (posProp && posProp.value) {
+                var pv = posProp.value;
+                return [pv[0] || 0, pv[1] || 0, pv.length > 2 ? (pv[2] || 0) : 0];
+            }
+        } catch (e) {}
+        return [0, 0, 0];
+    }
+
+    function setLayerPositionSafe(layer, x, y, z) {
+        var tr = getTransformGroup(layer);
+        var posProp = getPositionProp(layer);
+        if (!posProp) return;
+        var is3D = Boolean(layer.threeDLayer);
+        var zVal = (z !== undefined) ? z : 0;
+        try {
+            if (posProp.dimensionsSeparated && tr) {
+                var xp = tr.property("ADBE Position_0") || tr.property("X Position");
+                var yp = tr.property("ADBE Position_1") || tr.property("Y Position");
+                var zp = is3D ? (tr.property("ADBE Position_2") || tr.property("Z Position")) : null;
+                if (xp) xp.setValue(x);
+                if (yp) yp.setValue(y);
+                if (zp) zp.setValue(zVal);
+                return;
+            }
+        } catch (eSep) {}
+        try {
+            var cur = posProp.value;
+            if (is3D || (cur && cur.length >= 3)) {
+                posProp.setValue([x, y, zVal]);
+            } else {
+                posProp.setValue([x, y]);
+            }
+        } catch (ePos1) {
+            try { posProp.setValue([x, y]); } catch (ePos2) {}
+        }
+    }
+
+    function setLayerAnchorSafe(layer, ax, ay, az) {
+        var apProp = getAnchorProp(layer);
+        if (!apProp) return;
+        var is3D = Boolean(layer.threeDLayer);
+        var zVal = (az !== undefined) ? az : 0;
+        try {
+            var cur = apProp.value;
+            if (is3D || (cur && cur.length >= 3)) {
+                apProp.setValue([ax, ay, zVal]);
+            } else {
+                apProp.setValue([ax, ay]);
+            }
+        } catch (eAp1) {
+            try { apProp.setValue([ax, ay]); } catch (eAp2) {}
+        }
+    }
+
+    function setLayerScaleSafe(layer, sx, sy, sz) {
+        var scProp = getScaleProp(layer);
+        if (!scProp) return;
+        var is3D = Boolean(layer.threeDLayer);
+        var zVal = (sz !== undefined) ? sz : 100;
+        try {
+            var cur = scProp.value;
+            if (is3D || (cur && cur.length >= 3)) {
+                scProp.setValue([sx, sy, zVal]);
+            } else {
+                scProp.setValue([sx, sy]);
+            }
+        } catch (eSc1) {
+            try { scProp.setValue([sx, sy, zVal]); } catch (eSc2) {
+                try { scProp.setValue([sx, sy]); } catch (eSc3) {}
+            }
+        }
+    }
+
+    function setLayerRotationSafe(layer, deg) {
+        var rotProp = getRotationProp(layer);
+        if (!rotProp) return;
+        try { rotProp.setValue(Number(deg) || 0); } catch (eRot) {}
+    }
+
     function capturePristineTextState(textLayer) {
-        var tr = textLayer.property("Transform");
-        var posProp = tr.property("Position");
-        var apProp  = tr.property("Anchor Point");
-        var scProp  = tr.property("Scale");
-        var rotProp = tr.property("Rotation") || tr.property("Z Rotation");
-        var opProp  = tr.property("Opacity");
-        var oriProp = tr.property("Orientation");
+        var apProp  = getAnchorProp(textLayer);
+        var posProp = getPositionProp(textLayer);
+        var scProp  = getScaleProp(textLayer);
+        var rotProp = getRotationProp(textLayer);
+        var opProp  = getOpacityProp(textLayer);
+        var oriProp = getOrientationProp(textLayer);
 
         var doc = getTextDocumentSafe(textLayer);
         var textStr = "";
@@ -1438,29 +1572,32 @@
             textStr = (doc.text !== undefined) ? String(doc.text) : "";
             isBox = Boolean(doc.boxText);
             if (isBox && doc.boxTextSize) {
-                boxSize = [doc.boxTextSize[0], doc.boxTextSize[1]];
-                if (doc.boxTextPos) boxPos = [doc.boxTextPos[0], doc.boxTextPos[1]];
+                boxSize = [Number(doc.boxTextSize[0]) || 240, Number(doc.boxTextSize[1]) || 80];
+                if (doc.boxTextPos) boxPos = [Number(doc.boxTextPos[0]) || 0, Number(doc.boxTextPos[1]) || 0];
             }
             if (typeof doc.fontSize === "number") fontSize = doc.fontSize;
             if (typeof doc.leading === "number") leading = doc.leading;
             if (doc.font) fontName = String(doc.font);
             if (typeof doc.tracking === "number") tracking = doc.tracking;
-            if (doc.justification !== undefined) justification = doc.justification;
+            if (doc.justification !== undefined && doc.justification !== null) {
+                var numJ = Number(doc.justification);
+                justification = !isNaN(numJ) ? numJ : String(doc.justification);
+            }
             if (doc.applyFill !== undefined) applyFill = Boolean(doc.applyFill);
-            if (doc.applyFill && doc.fillColor) fillColor = [doc.fillColor[0], doc.fillColor[1], doc.fillColor[2]];
+            if (doc.applyFill && doc.fillColor) fillColor = [Number(doc.fillColor[0]) || 0, Number(doc.fillColor[1]) || 0, Number(doc.fillColor[2]) || 0];
             if (doc.applyStroke !== undefined) applyStroke = Boolean(doc.applyStroke);
-            if (doc.applyStroke && doc.strokeColor) strokeColor = [doc.strokeColor[0], doc.strokeColor[1], doc.strokeColor[2]];
+            if (doc.applyStroke && doc.strokeColor) strokeColor = [Number(doc.strokeColor[0]) || 0, Number(doc.strokeColor[1]) || 0, Number(doc.strokeColor[2]) || 0];
             if (typeof doc.strokeWidth === "number") strokeWidth = doc.strokeWidth;
         } else if (typeof doc === "string") {
             textStr = doc;
         }
 
-        var pVal = posProp ? posProp.value : [0, 0];
-        var aVal = apProp ? apProp.value : [0, 0];
-        var sVal = scProp ? scProp.value : [100, 100];
-        var rVal = rotProp ? (rotProp.value || 0) : 0;
-        var oVal = opProp ? (opProp.value !== undefined ? opProp.value : 100) : 100;
-        var oriVal = (oriProp && oriProp.value) ? [oriProp.value[0], oriProp.value[1], oriProp.value[2]] : [0, 0, 0];
+        var pVal = getLayerPositionValue(textLayer);
+        var aVal = (apProp && apProp.value) ? apProp.value : [0, 0, 0];
+        var sVal = (scProp && scProp.value) ? scProp.value : [100, 100, 100];
+        var rVal = rotProp ? (Number(rotProp.value) || 0) : 0;
+        var oVal = (opProp && opProp.value !== undefined) ? Number(opProp.value) : 100;
+        var oriVal = (oriProp && oriProp.value) ? [Number(oriProp.value[0]) || 0, Number(oriProp.value[1]) || 0, Number(oriProp.value[2]) || 0] : [0, 0, 0];
 
         var apExpr = "";
         var posExpr = "";
@@ -1483,29 +1620,40 @@
             applyStroke: applyStroke,
             strokeColor: strokeColor,
             strokeWidth: strokeWidth,
-            position: [pVal[0] || 0, pVal[1] || 0, (pVal.length > 2 ? pVal[2] : 0)],
-            anchorPoint: [aVal[0] || 0, aVal[1] || 0, (aVal.length > 2 ? aVal[2] : 0)],
-            scale: [sVal[0] !== undefined ? sVal[0] : 100, sVal[1] !== undefined ? sVal[1] : 100, (sVal.length > 2 ? sVal[2] : 100)],
+            position: [Number(pVal[0]) || 0, Number(pVal[1]) || 0, (pVal.length > 2 ? (Number(pVal[2]) || 0) : 0)],
+            anchorPoint: [Number(aVal[0]) || 0, Number(aVal[1]) || 0, (aVal.length > 2 ? (Number(aVal[2]) || 0) : 0)],
+            scale: [sVal[0] !== undefined ? Number(sVal[0]) : 100, sVal[1] !== undefined ? Number(sVal[1]) : 100, (sVal.length > 2 && sVal[2] !== undefined ? Number(sVal[2]) : 100)],
             rotation: rVal,
             orientation: oriVal,
             opacity: oVal,
             threeDLayer: Boolean(textLayer.threeDLayer),
             parentName: (textLayer.parent && textLayer.parent.name) ? textLayer.parent.name : "",
             anchorExpr: apExpr,
-            posExpr: posExpr,
-            siblingShift: [0, 0]
+            posExpr: posExpr
         };
     }
 
-    function ensureEffectCtrl(fxParade, matchName, ctrlName, val) {
-        if (!fxParade) return null;
+    /**
+     * Safely creates or updates an Effect Control on `layer`, re-acquiring `ADBE Effect Parade`
+     * and the renamed effect each time so native After Effects never throws `Object is invalid`.
+     */
+    function ensureLayerEffectCtrl(layer, matchName, ctrlName, val) {
+        if (!layer) return null;
         try {
+            var fxParade = layer.property("ADBE Effect Parade") || layer.property("Effects");
+            if (!fxParade) return null;
             var eff = fxParade.property(ctrlName);
-            if (!eff) eff = fxParade.addProperty(matchName);
-            if (eff) {
-                eff.name = ctrlName;
+            if (!eff) {
+                eff = fxParade.addProperty(matchName);
+                if (eff) {
+                    eff.name = ctrlName;
+                }
+                fxParade = layer.property("ADBE Effect Parade") || layer.property("Effects");
+                eff = fxParade ? (fxParade.property(ctrlName) || fxParade.property(fxParade.numProperties)) : null;
+            }
+            if (eff && val !== undefined) {
                 var p = eff.property(1);
-                if (p && val !== undefined) p.setValue(val);
+                if (p) p.setValue(val);
             }
             return eff;
         } catch (e) {
@@ -1516,27 +1664,26 @@
     function writeLayerStateEffect(layer, stateEnvelope) {
         if (!layer || !stateEnvelope) return;
         try {
-            var fxParade = layer.property("ADBE Effect Parade") || layer.property("Effects");
-            if (!fxParade) return;
-
-            var mainEff = ensureEffectCtrl(fxParade, "ADBE Slider Control", STATE_EFFECT_NAME, 1);
+            var encoded = encodeURIComponent(JSONSafe.stringify(stateEnvelope, false));
+            var mainEff = ensureLayerEffectCtrl(layer, "ADBE Slider Control", STATE_EFFECT_NAME, 1);
             if (mainEff) {
-                var sp = mainEff.property("ADBE Slider Control-0001") || mainEff.property(1);
+                var fxNow = layer.property("ADBE Effect Parade") || layer.property("Effects");
+                var liveMain = fxNow ? (fxNow.property(STATE_EFFECT_NAME) || mainEff) : mainEff;
+                var sp = liveMain.property("ADBE Slider Control-0001") || liveMain.property(1);
                 if (sp) {
-                    var encoded = encodeURIComponent(JSONSafe.stringify(stateEnvelope, false));
                     sp.expression = "/* ComicBalloonStateV2:" + encoded + " */\nvalue;";
                 }
             }
 
-            // Also populate visible inspector Effect Controls for Original Transform & Text Box
+            // Populate visible inspector Effect Controls for Original Transform & Text Box
             var orig = stateEnvelope.orig;
             if (orig) {
-                ensureEffectCtrl(fxParade, "ADBE Point Control", "CB Orig Position", [orig.position[0], orig.position[1]]);
-                ensureEffectCtrl(fxParade, "ADBE Point Control", "CB Orig Anchor", [orig.anchorPoint[0], orig.anchorPoint[1]]);
-                ensureEffectCtrl(fxParade, "ADBE Point Control", "CB Orig Scale", [orig.scale[0], orig.scale[1]]);
-                ensureEffectCtrl(fxParade, "ADBE Slider Control", "CB Orig Rotation", orig.rotation || 0);
+                ensureLayerEffectCtrl(layer, "ADBE Point Control",  "CB Orig Position", [orig.position[0], orig.position[1]]);
+                ensureLayerEffectCtrl(layer, "ADBE Point Control",  "CB Orig Anchor",   [orig.anchorPoint[0], orig.anchorPoint[1]]);
+                ensureLayerEffectCtrl(layer, "ADBE Point Control",  "CB Orig Scale",    [orig.scale[0], orig.scale[1]]);
+                ensureLayerEffectCtrl(layer, "ADBE Slider Control", "CB Orig Rotation", Number(orig.rotation) || 0);
                 if (orig.isBox && orig.boxSize) {
-                    ensureEffectCtrl(fxParade, "ADBE Point Control", "CB Orig Box Size", [orig.boxSize[0], orig.boxSize[1]]);
+                    ensureLayerEffectCtrl(layer, "ADBE Point Control", "CB Orig Box Size", [orig.boxSize[0], orig.boxSize[1]]);
                 }
             }
         } catch (e) {}
@@ -1548,13 +1695,40 @@
             var fxParade = layer.property("ADBE Effect Parade") || layer.property("Effects");
             if (!fxParade) return null;
             var eff = fxParade.property(STATE_EFFECT_NAME);
-            if (!eff) return null;
-            var sp = eff.property("ADBE Slider Control-0001") || eff.property(1);
-            if (sp && sp.expression) {
-                var m = sp.expression.match(/\/\* ComicBalloonStateV2:(.*?) \*\//);
-                if (m && m[1]) {
-                    return JSONSafe.parse(decodeURIComponent(m[1]));
+            if (eff) {
+                var sp = eff.property("ADBE Slider Control-0001") || eff.property(1);
+                if (sp && sp.expression) {
+                    var m = sp.expression.match(/\/\* ComicBalloonStateV2:([\s\S]*?) \*\//);
+                    if (m && m[1]) {
+                        var parsed = JSONSafe.parse(decodeURIComponent(m[1]));
+                        if (parsed) return parsed;
+                    }
                 }
+            }
+            // Fallback: reconstruct original transform directly from visible CB Orig * Effect Controls if present
+            var ePos = fxParade.property("CB Orig Position");
+            var eAnc = fxParade.property("CB Orig Anchor");
+            var eSca = fxParade.property("CB Orig Scale");
+            var eRot = fxParade.property("CB Orig Rotation");
+            var eBox = fxParade.property("CB Orig Box Size");
+            if (ePos && eAnc) {
+                var pv = ePos.property(1) ? ePos.property(1).value : [0, 0];
+                var av = eAnc.property(1) ? eAnc.property(1).value : [0, 0];
+                var sv = (eSca && eSca.property(1)) ? eSca.property(1).value : [100, 100];
+                var rv = (eRot && eRot.property(1)) ? (Number(eRot.property(1).value) || 0) : 0;
+                var bv = (eBox && eBox.property(1)) ? eBox.property(1).value : null;
+                return {
+                    version: 2,
+                    orig: {
+                        position: [pv[0] || 0, pv[1] || 0, 0],
+                        anchorPoint: [av[0] || 0, av[1] || 0, 0],
+                        scale: [sv[0] !== undefined ? sv[0] : 100, sv[1] !== undefined ? sv[1] : 100, 100],
+                        rotation: rv,
+                        isBox: Boolean(bv),
+                        boxSize: bv ? [bv[0], bv[1]] : null,
+                        threeDLayer: false
+                    }
+                };
             }
         } catch (e) {}
         return null;
@@ -1627,8 +1801,6 @@
     function removeStateEffectsFromLayer(layer) {
         if (!layer) return;
         try {
-            var fxParade = layer.property("ADBE Effect Parade") || layer.property("Effects");
-            if (!fxParade) return;
             var names = [
                 STATE_EFFECT_NAME,
                 "CB Orig Position",
@@ -1638,6 +1810,8 @@
                 "CB Orig Box Size"
             ].concat(TIMING_EFFECT_NAMES);
             for (var i = 0; i < names.length; i++) {
+                var fxParade = layer.property("ADBE Effect Parade") || layer.property("Effects");
+                if (!fxParade) break;
                 var eff = fxParade.property(names[i]);
                 if (eff && typeof eff.remove === "function") {
                     try { eff.remove(); } catch (eR) {}
@@ -1651,27 +1825,25 @@
 
         cleanupTextAnimationArtifacts(textLayer, null);
 
-        // 1. Restore Text Box & Content
+        // 1. Restore Text Box & Content (without touching read-only doc.boxText / doc.boxTextPos!)
         try {
-            var srcProp = textLayer.property("Source Text");
+            var srcProp = textLayer.property("Source Text") || (textLayer.property("ADBE Text Properties") && textLayer.property("ADBE Text Properties").property("ADBE Text Document"));
             if (srcProp) {
                 var doc = srcProp.value;
                 if (doc && typeof doc === "object") {
-                    if (orig.isBox && orig.boxSize) {
+                    if (orig.isBox && orig.boxSize && doc.boxText) {
                         try {
-                            doc.boxText = true;
                             doc.boxTextSize = [orig.boxSize[0], orig.boxSize[1]];
-                            if (orig.boxPos) doc.boxTextPos = [orig.boxPos[0], orig.boxPos[1]];
-                        } catch (eBox) {}
+                        } catch (eBoxSz) {}
                     }
-                    doc.text = orig.text;
+                    if (orig.text !== undefined) doc.text = orig.text;
                     if (orig.fontSize) doc.fontSize = orig.fontSize;
                     if (orig.leading) doc.leading = orig.leading;
                     if (orig.font) {
                         try { doc.font = orig.font; } catch (eF) {}
                     }
                     if (typeof orig.tracking === "number") doc.tracking = orig.tracking;
-                    if (orig.justification !== null && orig.justification !== undefined) {
+                    if (orig.justification !== null && orig.justification !== undefined && typeof orig.justification !== "object") {
                         try { doc.justification = orig.justification; } catch (eJ) {}
                     }
                     if (orig.fillColor) {
@@ -1681,29 +1853,13 @@
                         } catch (eFC) {}
                     }
                     srcProp.setValue(doc);
-                } else {
+                } else if (orig.text !== undefined) {
                     srcProp.setValue(orig.text);
                 }
             }
         } catch (eTxt) {}
 
-        // 2. Restore Sibling Child Offsets (Emojis / Highlights) BEFORE restoring parent anchor
-        if (orig.siblingShift && (Math.abs(orig.siblingShift[0]) > 1e-5 || Math.abs(orig.siblingShift[1]) > 1e-5)) {
-            var sibs = collectSiblingChildren(comp, textLayer).all;
-            for (var si = 0; si < sibs.length; si++) {
-                try {
-                    var cPosProp = sibs[si].property("Transform").property("Position");
-                    var cp = cPosProp.value;
-                    if (cp.length > 2) {
-                        cPosProp.setValue([cp[0] + orig.siblingShift[0], cp[1] + orig.siblingShift[1], cp[2]]);
-                    } else {
-                        cPosProp.setValue([cp[0] + orig.siblingShift[0], cp[1] + orig.siblingShift[1]]);
-                    }
-                } catch (eSib) {}
-            }
-        }
-
-        // 3. Restore Layer Name, 3D Flag, Parent & Transform
+        // 2. Restore Layer Name, 3D Flag, Parent & Transform (each guarded independently via universal MatchNames)
         try { if (orig.layerName) textLayer.name = orig.layerName; } catch (eN) {}
         try { textLayer.threeDLayer = Boolean(orig.threeDLayer); } catch (e3D) {}
 
@@ -1720,30 +1876,35 @@
             try { textLayer.parent = null; } catch (ePar0) {}
         }
 
-        try {
-            var tr = textLayer.property("Transform");
-            var apProp  = tr.property("Anchor Point");
-            var posProp = tr.property("Position");
-            var scProp  = tr.property("Scale");
-            var rotProp = tr.property("Rotation") || tr.property("Z Rotation");
-            var opProp  = tr.property("Opacity");
-            var oriProp = tr.property("Orientation");
+        var apProp  = getAnchorProp(textLayer);
+        var posProp = getPositionProp(textLayer);
+        var oriProp = getOrientationProp(textLayer);
+        var opProp  = getOpacityProp(textLayer);
 
-            if (apProp) {
-                try { apProp.expression = orig.anchorExpr || ""; } catch (eAE) {}
-                apProp.setValue(orig.threeDLayer ? orig.anchorPoint : [orig.anchorPoint[0], orig.anchorPoint[1]]);
+        if (apProp) {
+            try { apProp.expression = orig.anchorExpr || ""; } catch (eAE) {}
+            if (orig.anchorPoint) {
+                setLayerAnchorSafe(textLayer, orig.anchorPoint[0] || 0, orig.anchorPoint[1] || 0, orig.anchorPoint[2] || 0);
             }
-            if (posProp) {
-                try { posProp.expression = orig.posExpr || ""; } catch (ePE) {}
-                posProp.setValue(orig.threeDLayer ? orig.position : [orig.position[0], orig.position[1]]);
+        }
+        if (posProp) {
+            try { posProp.expression = orig.posExpr || ""; } catch (ePE) {}
+            if (orig.position) {
+                setLayerPositionSafe(textLayer, orig.position[0] || 0, orig.position[1] || 0, orig.position[2] || 0);
             }
-            if (scProp) {
-                scProp.setValue(orig.threeDLayer ? orig.scale : [orig.scale[0], orig.scale[1]]);
-            }
-            if (rotProp) rotProp.setValue(orig.rotation || 0);
-            if (oriProp && orig.threeDLayer && orig.orientation) oriProp.setValue(orig.orientation);
-            if (opProp && orig.opacity !== undefined) opProp.setValue(orig.opacity);
-        } catch (eTr) {}
+        }
+        if (orig.scale) {
+            setLayerScaleSafe(textLayer, orig.scale[0] !== undefined ? orig.scale[0] : 100, orig.scale[1] !== undefined ? orig.scale[1] : 100, orig.scale[2] !== undefined ? orig.scale[2] : 100);
+        }
+        if (orig.rotation !== undefined) {
+            setLayerRotationSafe(textLayer, orig.rotation);
+        }
+        if (oriProp && orig.threeDLayer && orig.orientation) {
+            try { oriProp.setValue(orig.orientation); } catch (eOri) {}
+        }
+        if (opProp && orig.opacity !== undefined) {
+            try { opProp.setValue(orig.opacity); } catch (eOp) {}
+        }
 
         removeStateEffectsFromLayer(textLayer);
     }
@@ -1755,27 +1916,28 @@
      * Places the text layer's Anchor Point at its exact horizontal & vertical
      * visual center [sr.left + sr.width/2, sr.top + sr.height/2] WITHOUT shifting
      * the text or any parented emoji/highlight layers on screen.
+     * Note: Because P_new = P_old + R * S * (A_new - A_old), M_parent_world is
+     * strictly invariant, so child layers keep their exact local coordinates!
      */
-    function centerTextAnchorZeroShift(comp, textLayer, origRecord) {
+    function centerTextAnchorZeroShift(comp, textLayer) {
         var curTime = comp ? comp.time : 0;
         var bounds = getLayerBounds(textLayer, curTime);
         var centerAx = bounds.left + bounds.width / 2;
         var centerAy = bounds.top + bounds.height / 2;
 
-        var tr = textLayer.property("Transform");
-        var apProp  = tr.property("Anchor Point");
-        var posProp = tr.property("Position");
-        var scProp  = tr.property("Scale");
-        var rotProp = tr.property("Rotation") || tr.property("Z Rotation");
+        var apProp  = getAnchorProp(textLayer);
+        var posProp = getPositionProp(textLayer);
+        var scProp  = getScaleProp(textLayer);
+        var rotProp = getRotationProp(textLayer);
 
         // Clear any dynamic anchor expressions from prior tools so centered bake is clean
-        try { if (apProp.expression) apProp.expression = ""; } catch (e1) {}
-        try { if (posProp.expression) posProp.expression = ""; } catch (e2) {}
+        try { if (apProp && apProp.expression) apProp.expression = ""; } catch (e1) {}
+        try { if (posProp && posProp.expression) posProp.expression = ""; } catch (e2) {}
 
-        var curA = apProp.value;
-        var curP = posProp.value;
-        var curS = scProp ? scProp.value : [100, 100];
-        var curR = rotProp ? (rotProp.value || 0) : 0;
+        var curA = (apProp && apProp.value) ? apProp.value : [0, 0, 0];
+        var curP = getLayerPositionValue(textLayer);
+        var curS = (scProp && scProp.value) ? scProp.value : [100, 100, 100];
+        var curR = rotProp ? (Number(rotProp.value) || 0) : 0;
 
         var deltaAx = centerAx - (curA[0] || 0);
         var deltaAy = centerAy - (curA[1] || 0);
@@ -1789,18 +1951,8 @@
             var pDeltaX = sdx * Math.cos(rad) - sdy * Math.sin(rad);
             var pDeltaY = sdx * Math.sin(rad) + sdy * Math.cos(rad);
 
-            var is3D = Boolean(textLayer.threeDLayer);
-            if (is3D) {
-                apProp.setValue([centerAx, centerAy, curA.length > 2 ? curA[2] : 0]);
-                posProp.setValue([curP[0] + pDeltaX, curP[1] + pDeltaY, curP.length > 2 ? curP[2] : 0]);
-            } else {
-                apProp.setValue([centerAx, centerAy]);
-                posProp.setValue([curP[0] + pDeltaX, curP[1] + pDeltaY]);
-            }
-
-            // Note: In native After Effects, zero-shift alignment of parent's Anchor Point + Position
-            // leaves M_world(parent) = T(P) * R * S * T(-A) mathematically invariant, so child layers
-            // in parent's layer coordinate space (e.g. emojis, highlights) remain 100% stationary.
+            setLayerAnchorSafe(textLayer, centerAx, centerAy, curA.length > 2 ? curA[2] : 0);
+            setLayerPositionSafe(textLayer, curP[0] + pDeltaX, curP[1] + pDeltaY, curP.length > 2 ? curP[2] : 0);
         }
 
         return {
@@ -4073,15 +4225,19 @@
         var is3D = Boolean(textLayer.threeDLayer);
         try { balloonLayer.threeDLayer = is3D; } catch (e3D) {}
 
-        // Link Balloon as child of Text Layer, positioned at textLayer's centered Anchor Point in parent layer space
+        // Link Balloon as child of Text Layer: in After Effects, child Position is in parent's layer space,
+        // so placing Position at textLayer's centered Anchor Point aligns balloon [0, 0] with the text center!
+        var textApProp = getAnchorProp(textLayer);
+        var textAp = (textApProp && textApProp.value) ? textApProp.value : [0, 0, 0];
+        var tApX = Number(textAp[0]) || 0;
+        var tApY = Number(textAp[1]) || 0;
+        var tApZ = textAp.length > 2 ? (Number(textAp[2]) || 0) : 0;
+
         balloonLayer.parent = textLayer;
-        var tAp = textLayer.property("Transform").property("Anchor Point").value || [0, 0, 0];
-        var tr = balloonLayer.property("Transform");
-        tr.property("Anchor Point").setValue(is3D ? [0, 0, 0] : [0, 0]);
-        tr.property("Position").setValue(is3D ? [tAp[0] || 0, tAp[1] || 0, tAp.length > 2 ? (tAp[2] || 0) : 0] : [tAp[0] || 0, tAp[1] || 0]);
-        tr.property("Scale").setValue(is3D ? [100, 100, 100] : [100, 100]);
-        var rotP = tr.property("Rotation") || tr.property("Z Rotation");
-        if (rotP) rotP.setValue(0);
+        setLayerAnchorSafe(balloonLayer, 0, 0, 0);
+        setLayerPositionSafe(balloonLayer, tApX, tApY, tApZ);
+        setLayerScaleSafe(balloonLayer, 100, 100, 100);
+        setLayerRotationSafe(balloonLayer, 0);
 
         // Place Balloon directly behind text layer & behind any AE-Text-Highlight child layer
         var sibs = collectSiblingChildren(comp, textLayer);
@@ -4196,10 +4352,12 @@
         return ((bestLen / cumLen) % 1 + 1) % 1;
     }
 
-    function setEffectExpression(eff, exprStr) {
-        if (!eff) return;
+    function setLayerEffectExpression(layer, ctrlName, exprStr) {
+        if (!layer || !ctrlName) return;
         try {
-            var p = eff.property(1);
+            var fx = layer.property("ADBE Effect Parade") || layer.property("Effects");
+            var eff = fx ? fx.property(ctrlName) : null;
+            var p = eff ? eff.property(1) : null;
             if (p) p.expression = exprStr || "";
         } catch (e) {}
     }
@@ -4233,19 +4391,19 @@
         var effRead    = computeEffectiveReadTime(cfg, charCount);
         var bakedChars = Math.max(1, charCount || 1);
 
-        var eDelay  = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble Start Delay (s)", startDelay);
-        var eEnIn   = ensureEffectCtrl(fxParade, "ADBE Checkbox Control", "Bubble Enable In",       enableIn);
-        var eIn     = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble In Time (s)",     inTime);
-        var eLink   = ensureEffectCtrl(fxParade, "ADBE Checkbox Control", "Bubble Link Read Time",  linkRead);
-        var eSp25   = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble Sec Per 25 Chars", secPer25);
-        var eRead   = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble Read Time (s)",   effRead);
-        var eEnOut  = ensureEffectCtrl(fxParade, "ADBE Checkbox Control", "Bubble Enable Out",      enableOut);
-        var eOut    = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble Out Time (s)",    outTime);
-        var eStatus = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble Status",          0);
-        var eInPrg  = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble In Timing",       0);
-        var eRdPrg  = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble Reading Timing",  0);
-        var eOtPrg  = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble Out Timing",      0);
-        var eEnv    = ensureEffectCtrl(fxParade, "ADBE Slider Control",   "Bubble Envelope",        100);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble Start Delay (s)", startDelay);
+        ensureLayerEffectCtrl(layer, "ADBE Checkbox Control", "Bubble Enable In",       enableIn);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble In Time (s)",     inTime);
+        ensureLayerEffectCtrl(layer, "ADBE Checkbox Control", "Bubble Link Read Time",  linkRead);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble Sec Per 25 Chars", secPer25);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble Read Time (s)",   effRead);
+        ensureLayerEffectCtrl(layer, "ADBE Checkbox Control", "Bubble Enable Out",      enableOut);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble Out Time (s)",    outTime);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble Status",          0);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble In Timing",       0);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble Reading Timing",  0);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble Out Timing",      0);
+        ensureLayerEffectCtrl(layer, "ADBE Slider Control",   "Bubble Envelope",        100);
 
         // Mirror input controls from outer precomp layer when inside a precomp
         if (linkOpts && linkOpts.outerCompName && linkOpts.outerLayerName) {
@@ -4254,21 +4412,21 @@
             function mirrorOuter(effName) {
                 return 'var v = value;\ntry { v = comp("' + oc + '").layer("' + ol + '").effect("' + effName + '")(1).value; } catch (e) {}\nv;';
             }
-            setEffectExpression(eDelay, mirrorOuter("Bubble Start Delay (s)"));
-            setEffectExpression(eEnIn,  mirrorOuter("Bubble Enable In"));
-            setEffectExpression(eIn,    mirrorOuter("Bubble In Time (s)"));
-            setEffectExpression(eLink,  mirrorOuter("Bubble Link Read Time"));
-            setEffectExpression(eSp25,  mirrorOuter("Bubble Sec Per 25 Chars"));
-            setEffectExpression(eEnOut, mirrorOuter("Bubble Enable Out"));
-            setEffectExpression(eOut,   mirrorOuter("Bubble Out Time (s)"));
+            setLayerEffectExpression(layer, "Bubble Start Delay (s)", mirrorOuter("Bubble Start Delay (s)"));
+            setLayerEffectExpression(layer, "Bubble Enable In",       mirrorOuter("Bubble Enable In"));
+            setLayerEffectExpression(layer, "Bubble In Time (s)",     mirrorOuter("Bubble In Time (s)"));
+            setLayerEffectExpression(layer, "Bubble Link Read Time",  mirrorOuter("Bubble Link Read Time"));
+            setLayerEffectExpression(layer, "Bubble Sec Per 25 Chars", mirrorOuter("Bubble Sec Per 25 Chars"));
+            setLayerEffectExpression(layer, "Bubble Enable Out",      mirrorOuter("Bubble Enable Out"));
+            setLayerEffectExpression(layer, "Bubble Out Time (s)",    mirrorOuter("Bubble Out Time (s)"));
         } else {
-            setEffectExpression(eDelay, "");
-            setEffectExpression(eEnIn,  "");
-            setEffectExpression(eIn,    "");
-            setEffectExpression(eLink,  "");
-            setEffectExpression(eSp25,  "");
-            setEffectExpression(eEnOut, "");
-            setEffectExpression(eOut,   "");
+            setLayerEffectExpression(layer, "Bubble Start Delay (s)", "");
+            setLayerEffectExpression(layer, "Bubble Enable In",       "");
+            setLayerEffectExpression(layer, "Bubble In Time (s)",     "");
+            setLayerEffectExpression(layer, "Bubble Link Read Time",  "");
+            setLayerEffectExpression(layer, "Bubble Sec Per 25 Chars", "");
+            setLayerEffectExpression(layer, "Bubble Enable Out",      "");
+            setLayerEffectExpression(layer, "Bubble Out Time (s)",    "");
         }
 
         // Dynamic Read-Time expression (links to 25-character reading speed when checkbox is ON)
@@ -4303,7 +4461,7 @@
             '    outVal = Math.max(0.1, (nChars / 25.0) * sp25);\n' +
             '}\n' +
             'outVal;';
-        setEffectExpression(eRead, readExpr);
+        setLayerEffectExpression(layer, "Bubble Read Time (s)", readExpr);
 
         var commonHeader =
             'var useIn = (Number(effect("Bubble Enable In")(1).value) > 0.5);\n' +
@@ -4330,9 +4488,9 @@
             'else if (useOut && time < t3) { st = 4; }\n' +
             'else { st = 5; }\n' +
             'st;';
-        setEffectExpression(eStatus, statusExpr);
+        setLayerEffectExpression(layer, "Bubble Status", statusExpr);
 
-        setEffectExpression(eInPrg,
+        setLayerEffectExpression(layer, "Bubble In Timing",
             commonHeader +
             'var p = 0;\n' +
             'if (time < t0) { p = 0; }\n' +
@@ -4341,7 +4499,7 @@
             'p;'
         );
 
-        setEffectExpression(eRdPrg,
+        setLayerEffectExpression(layer, "Bubble Reading Timing",
             commonHeader +
             'var p = 0;\n' +
             'if (time <= t1) { p = 0; }\n' +
@@ -4350,7 +4508,7 @@
             'p;'
         );
 
-        setEffectExpression(eOtPrg,
+        setLayerEffectExpression(layer, "Bubble Out Timing",
             commonHeader +
             'var p = 0;\n' +
             'if (!useOut || time <= t2) { p = 0; }\n' +
@@ -4359,7 +4517,7 @@
             'p;'
         );
 
-        setEffectExpression(eEnv,
+        setLayerEffectExpression(layer, "Bubble Envelope",
             commonHeader +
             'var env = 100.0;\n' +
             'if (time < t0) { env = 0.0; }\n' +
@@ -4989,15 +5147,18 @@
         var is3D = Boolean(textLayer.threeDLayer);
         try { roviLayer.threeDLayer = is3D; } catch (eR3D) {}
 
+        var rTextApProp = getAnchorProp(textLayer);
+        var rTextAp = (rTextApProp && rTextApProp.value) ? rTextApProp.value : [0, 0, 0];
+        var rApX = Number(rTextAp[0]) || 0;
+        var rApY = Number(rTextAp[1]) || 0;
+        var rApZ = rTextAp.length > 2 ? (Number(rTextAp[2]) || 0) : 0;
+
         roviLayer.parent = textLayer;
-        var rTAp = textLayer.property("Transform").property("Anchor Point").value || [0, 0, 0];
-        var rTr = roviLayer.property("Transform");
-        rTr.property("Anchor Point").setValue(is3D ? [0, 0, 0] : [0, 0]);
-        rTr.property("Position").setValue(is3D ? [rTAp[0] || 0, rTAp[1] || 0, rTAp.length > 2 ? (rTAp[2] || 0) : 0] : [rTAp[0] || 0, rTAp[1] || 0]);
-        rTr.property("Scale").setValue(is3D ? [100, 100, 100] : [100, 100]);
-        var rRot = rTr.property("Rotation") || rTr.property("Z Rotation");
-        if (rRot) rRot.setValue(0);
-        var rOp = rTr.property("Opacity");
+        setLayerAnchorSafe(roviLayer, 0, 0, 0);
+        setLayerPositionSafe(roviLayer, rApX, rApY, rApZ);
+        setLayerScaleSafe(roviLayer, 100, 100, 100);
+        setLayerRotationSafe(roviLayer, 0);
+        var rOp = getOpacityProp(roviLayer);
         if (rOp) rOp.setValue(layerFillOp);
 
         try { roviLayer.moveAfter(balloonLayer); } catch (eRMv) {}
@@ -5520,15 +5681,56 @@
         return null;
     }
 
+    function findLayerByCommentToken(comp, token) {
+        if (!comp || !token) return null;
+        var cnt = getCompLayerCount(comp);
+        for (var i = 1; i <= cnt; i++) {
+            var lyr = getCompLayerAt(comp, i);
+            if (lyr) {
+                try {
+                    if (lyr.comment && String(lyr.comment).indexOf(token) !== -1) {
+                        return lyr;
+                    }
+                } catch (eC) {}
+            }
+        }
+        return null;
+    }
+
+    function stripCommentToken(layer, token) {
+        if (!layer || !token) return;
+        try {
+            if (layer.comment && String(layer.comment).indexOf(token) !== -1) {
+                layer.comment = String(layer.comment).replace(token, "");
+            }
+        } catch (eSC) {}
+    }
+
     function unpackPrecompToParentComp(parentComp, precompLayer, precompItem, keepBalloon) {
         var preIndex = precompLayer.index;
-        var preTr = precompLayer.property("Transform");
-        var prePos = preTr.property("Position").value;
-        var preScale = preTr.property("Scale").value;
-        var preRotProp = preTr.property("Rotation") || preTr.property("Z Rotation");
-        var preRot = preRotProp ? (preRotProp.value || 0) : 0;
+        var prePos = getLayerPositionValue(precompLayer);
+        var preScProp = getScaleProp(precompLayer);
+        var preScale = (preScProp && preScProp.value) ? preScProp.value : [100, 100, 100];
+        var preRotProp = getRotationProp(precompLayer);
+        var preRot = preRotProp ? (Number(preRotProp.value) || 0) : 0;
         var preParent = precompLayer.parent;
         var pre3D = Boolean(precompLayer.threeDLayer);
+
+        // Find reference layer directly below precompLayer so unpacked layers land in the exact slot
+        var refLayerBelow = null;
+        var parentTotalBefore = getCompLayerCount(parentComp);
+        for (var rbi = preIndex + 1; rbi <= parentTotalBefore; rbi++) {
+            var candBelow = getCompLayerAt(parentComp, rbi);
+            if (candBelow && candBelow !== precompLayer) {
+                refLayerBelow = candBelow;
+                break;
+            }
+        }
+        var refBelowToken = "";
+        if (refLayerBelow) {
+            refBelowToken = "[CB_REF_" + generateHexId(6) + "]";
+            try { refLayerBelow.comment = (refLayerBelow.comment || "") + refBelowToken; } catch (eRT) { refBelowToken = ""; }
+        }
 
         var innerText = null;
         var innerBalloon = null;
@@ -5549,24 +5751,62 @@
             cleanupTextAnimationArtifacts(innerText, innerBalloon);
         }
 
-        // Record parent relationships inside precomp before moving
+        // Record parent relationships inside precomp and tag each layer BEFORE copying
+        var batchUid = generateHexId(6);
         var relMap = [];
         for (i = 0; i < layersToExtract.length; i++) {
             var srcL = layersToExtract[i];
+            var apP = getAnchorProp(srcL);
+            var scP = getScaleProp(srcL);
+            var tok = "[CB_UNPACK_" + batchUid + "_" + i + "]";
+            var prevComment = "";
+            try { prevComment = srcL.comment || ""; } catch (ePC) {}
+            try { srcL.comment = prevComment + tok; } catch (eTC) {}
             relMap.push({
+                token: tok,
+                origComment: prevComment,
                 wasParentedToText: (srcL.parent === innerText),
                 isText: (srcL === innerText),
-                localPos: srcL.property("Transform").property("Position").value,
-                localAP: srcL.property("Transform").property("Anchor Point").value,
-                localScale: srcL.property("Transform").property("Scale").value
+                localPos: getLayerPositionValue(srcL),
+                localAP: (apP && apP.value) ? [apP.value[0] || 0, apP.value[1] || 0, apP.value.length > 2 ? (apP.value[2] || 0) : 0] : [0, 0, 0],
+                localScale: (scP && scP.value) ? [scP.value[0] !== undefined ? scP.value[0] : 100, scP.value[1] !== undefined ? scP.value[1] : 100, (scP.value.length > 2 && scP.value[2] !== undefined) ? scP.value[2] : 100] : [100, 100, 100]
             });
             try { srcL.parent = null; } catch (eU) {}
         }
 
-        var movedLayers = [];
+        // Copy layers into parentComp first
+        var directMoved = [];
         for (i = 0; i < layersToExtract.length; i++) {
             var mv = moveLayerBetweenComps(layersToExtract[i], precompItem, parentComp, preIndex + i);
-            movedLayers.push(mv);
+            directMoved.push(mv);
+        }
+
+        // Remove precompLayer & precompItem BEFORE configuring unpacked layers so native AE never invalidates restored references!
+        try { precompLayer.remove(); } catch (eRL) {}
+        try {
+            if (typeof precompItem.remove === "function") {
+                precompItem.remove();
+            } else if (typeof app !== "undefined" && app.project && app.project.items && typeof app.project.items.indexOf === "function") {
+                var idx = app.project.items.indexOf(precompItem);
+                if (idx !== -1) app.project.items.splice(idx, 1);
+            }
+        } catch (eRI) {}
+
+        // Re-acquire fresh live Layer objects in parentComp by comment token & restore stacking order
+        var liveRefBelow = refBelowToken ? findLayerByCommentToken(parentComp, refBelowToken) : null;
+        if (liveRefBelow && refBelowToken) stripCommentToken(liveRefBelow, refBelowToken);
+
+        var movedLayers = [];
+        for (i = 0; i < relMap.length; i++) {
+            var liveL = findLayerByCommentToken(parentComp, relMap[i].token) || directMoved[i];
+            if (liveL) {
+                if (liveRefBelow && liveL !== liveRefBelow) {
+                    try { liveL.moveBefore(liveRefBelow); } catch (eMvB) {}
+                    liveL = findLayerByCommentToken(parentComp, relMap[i].token) || liveL;
+                }
+                stripCommentToken(liveL, relMap[i].token);
+            }
+            movedLayers.push(liveL);
         }
 
         var restoredText = null;
@@ -5579,33 +5819,21 @@
         if (restoredText) {
             try { restoredText.threeDLayer = pre3D; } catch (e3) {}
             try { restoredText.parent = preParent || null; } catch (eP) {}
-            var rTr = restoredText.property("Transform");
-            rTr.property("Position").setValue(pre3D ? [prePos[0], prePos[1], prePos[2] || 0] : [prePos[0], prePos[1]]);
-            rTr.property("Scale").setValue(pre3D ? [preScale[0], preScale[1], preScale[2] || 100] : [preScale[0], preScale[1]]);
-            var rr = rTr.property("Rotation") || rTr.property("Z Rotation");
-            if (rr) rr.setValue(preRot);
+            setLayerPositionSafe(restoredText, prePos[0], prePos[1], prePos[2] || 0);
+            setLayerScaleSafe(restoredText, preScale[0] !== undefined ? preScale[0] : 100, preScale[1] !== undefined ? preScale[1] : 100, preScale[2] !== undefined ? preScale[2] : 100);
+            setLayerRotationSafe(restoredText, preRot);
 
             for (i = 0; i < movedLayers.length; i++) {
                 var ml = movedLayers[i];
                 if (ml && ml !== restoredText && relMap[i].wasParentedToText) {
                     try { ml.threeDLayer = pre3D; } catch (eC3) {}
                     ml.parent = restoredText;
-                    ml.property("Transform").property("Anchor Point").setValue(relMap[i].localAP);
-                    ml.property("Transform").property("Position").setValue(relMap[i].localPos);
-                    ml.property("Transform").property("Scale").setValue(relMap[i].localScale);
+                    setLayerAnchorSafe(ml, relMap[i].localAP[0], relMap[i].localAP[1], relMap[i].localAP[2] || 0);
+                    setLayerPositionSafe(ml, relMap[i].localPos[0], relMap[i].localPos[1], relMap[i].localPos[2] || 0);
+                    setLayerScaleSafe(ml, relMap[i].localScale[0], relMap[i].localScale[1], relMap[i].localScale[2] || 100);
                 }
             }
         }
-
-        try { precompLayer.remove(); } catch (eRL) {}
-        try {
-            if (typeof precompItem.remove === "function") {
-                precompItem.remove();
-            } else if (typeof app !== "undefined" && app.project && app.project.items && typeof app.project.items.indexOf === "function") {
-                var idx = app.project.items.indexOf(precompItem);
-                if (idx !== -1) app.project.items.splice(idx, 1);
-            }
-        } catch (eRI) {}
 
         return { textLayer: restoredText, balloonLayer: restoredBalloon };
     }
@@ -5627,20 +5855,44 @@
 
             cleanupTextAnimationArtifacts(innerText, ctx.balloonLayer);
 
+            var pPos1  = getLayerPositionValue(pLayer);
+            var pScP1  = getScaleProp(pLayer);
+            var pSc1   = (pScP1 && pScP1.value) ? pScP1.value : [100, 100, 100];
+            var pRotP1 = getRotationProp(pLayer);
+            var pRot1  = pRotP1 ? (Number(pRotP1.value) || 0) : 0;
+
             var existingEnv = readLayerStateEffect(pLayer) || readLayerStateEffect(innerText) || {};
-            var origRec = existingEnv.orig || capturePristineTextState(innerText);
+            var origRec = existingEnv.orig;
+            if (!origRec) {
+                // Reconstruct outer-comp original state from pLayer (NEVER from innerText's precomp-local [preW/2, preH/2]!)
+                origRec = capturePristineTextState(innerText);
+                var inApP = getAnchorProp(innerText);
+                var inAp = (inApP && inApP.value) ? inApP.value : [0, 0, 0];
+                var sx1 = (pSc1[0] !== undefined ? pSc1[0] : 100) / 100.0;
+                var sy1 = (pSc1[1] !== undefined ? pSc1[1] : 100) / 100.0;
+                var rad1 = pRot1 * (Math.PI / 180.0);
+                var dx1 = (inAp[0] || 0) * sx1;
+                var dy1 = (inAp[1] || 0) * sy1;
+                origRec.anchorPoint = [0, 0, 0];
+                origRec.position = [
+                    pPos1[0] - (dx1 * Math.cos(rad1) - dy1 * Math.sin(rad1)),
+                    pPos1[1] - (dx1 * Math.sin(rad1) + dy1 * Math.cos(rad1)),
+                    pPos1[2] || 0
+                ];
+                origRec.scale = [pSc1[0] !== undefined ? pSc1[0] : 100, pSc1[1] !== undefined ? pSc1[1] : 100, pSc1.length > 2 ? pSc1[2] : 100];
+                origRec.rotation = pRot1;
+                origRec.threeDLayer = Boolean(pLayer.threeDLayer);
+                origRec.parentName = (pLayer.parent && pLayer.parent.name) ? pLayer.parent.name : "";
+            }
             var hexCode = trimStr(pItem.name.replace(/^comic balloon\s+/i, "")) || existingEnv.precompHex || preferredHex || generateHexId(4);
 
-            var centered = centerTextAnchorZeroShift(pItem, innerText, origRec);
+            var centered = centerTextAnchorZeroShift(pItem, innerText);
             var lineSpecsPre = (cfg.geometry === "bubble_lines") ? measureTextLineBoxes(pItem, innerText, centered.bounds) : null;
 
-            var pTr1   = pLayer.property("Transform");
-            var pPos1  = pTr1.property("Position").value;
-            var pSc1   = pTr1.property("Scale").value;
-            var pRotP1 = pTr1.property("Rotation") || pTr1.property("Z Rotation");
-            var pRot1  = pRotP1 ? (pRotP1.value || 0) : 0;
-
             var targetLocalPre = null;
+            var pLayerTok1 = "[CB_PL_" + generateHexId(6) + "]";
+            try { pLayer.comment = (pLayer.comment || "") + pLayerTok1; } catch (ePLT) { pLayerTok1 = ""; }
+
             if (wantsTargetGuide) {
                 var guide1 = findTargetGuideLayer(comp, hexCode);
                 if (!guide1) {
@@ -5653,11 +5905,16 @@
                     ensureTargetGuideLayer(comp, hexCode, [0, 0], pLayer);
                 }
                 if (guide1) {
-                    var gPos1 = guide1.property("Transform").property("Position").value;
+                    var gPos1 = getLayerPositionValue(guide1);
                     targetLocalPre = worldPointToBalloonLocal(gPos1, pPos1, pSc1, pRot1);
                 }
             } else {
                 removeTargetGuideLayer(comp, hexCode);
+            }
+
+            if (pLayerTok1) {
+                pLayer = findLayerByCommentToken(comp, pLayerTok1) || pLayer;
+                stripCommentToken(pLayer, pLayerTok1);
             }
 
             var geo = computeBalloonAndTail(centered.bounds.width, centered.bounds.height, cfg, lineSpecsPre, targetLocalPre);
@@ -5670,20 +5927,14 @@
             pItem.width = newW;
             pItem.height = newH;
 
-            innerText.property("Transform").property("Position").setValue([newW / 2, newH / 2]);
-            innerText.property("Transform").property("Scale").setValue([100, 100]);
-            var iRot = innerText.property("Transform").property("Rotation") || innerText.property("Transform").property("Z Rotation");
-            if (iRot) iRot.setValue(0);
+            setLayerPositionSafe(innerText, newW / 2, newH / 2, 0);
+            setLayerScaleSafe(innerText, 100, 100, 100);
+            setLayerRotationSafe(innerText, 0);
 
             var rebuiltBalloon = createOrRebuildBalloonLayer(pItem, innerText, ctx.balloonLayer, geo, cfg);
 
             try { if (pLayer.canSetCollapseTransformation) pLayer.collapseTransformation = true; } catch (eCT1) {}
-            var pAnchorProp = pLayer.property("Transform").property("Anchor Point");
-            if (pLayer.threeDLayer) {
-                pAnchorProp.setValue([newW / 2, newH / 2, 0]);
-            } else {
-                pAnchorProp.setValue([newW / 2, newH / 2]);
-            }
+            setLayerAnchorSafe(pLayer, newW / 2, newH / 2, 0);
 
             applyInOutAnimationRig(pItem, innerText, rebuiltBalloon, geo, centered.bounds, cfg, pLayer, comp.name, hexCode);
 
@@ -5727,20 +5978,24 @@
         }
 
         // Center Anchor Point of Text Layer (Zero-Shift)
-        var cInfo = centerTextAnchorZeroShift(comp, targetText, origState);
+        var cInfo = centerTextAnchorZeroShift(comp, targetText);
 
-        var preTr = targetText.property("Transform");
-        var outerPos   = preTr.property("Position").value;
-        var outerScale = preTr.property("Scale").value;
-        var outerRotP  = preTr.property("Rotation") || preTr.property("Z Rotation");
-        var outerRot   = outerRotP ? (outerRotP.value || 0) : 0;
+        var outerPos   = getLayerPositionValue(targetText);
+        var outerScP   = getScaleProp(targetText);
+        var outerScale = (outerScP && outerScP.value) ? [outerScP.value[0] !== undefined ? outerScP.value[0] : 100, outerScP.value[1] !== undefined ? outerScP.value[1] : 100, outerScP.value.length > 2 ? outerScP.value[2] : 100] : [100, 100, 100];
+        var outerRotP  = getRotationProp(targetText);
+        var outerRot   = outerRotP ? (Number(outerRotP.value) || 0) : 0;
         var outerParent = targetText.parent;
+        var outerParentName = (outerParent && outerParent.name) ? outerParent.name : "";
         var outer3D    = Boolean(targetText.threeDLayer);
 
         // Build Balloon + Tail Geometry & linked child Shape Layer
         var lineSpecsMain = (cfg.geometry === "bubble_lines") ? measureTextLineBoxes(comp, targetText, cInfo.bounds) : null;
         var targetLocalMain = null;
         var activeGuideLayer = null;
+
+        var tTokM = "[CB_TT_" + generateHexId(6) + "]";
+        try { targetText.comment = (targetText.comment || "") + tTokM; } catch (eTTM) { tTokM = ""; }
 
         if (wantsTargetGuide) {
             activeGuideLayer = findTargetGuideLayer(comp, activeHex);
@@ -5751,14 +6006,20 @@
                 var defWorldM = balloonLocalToWorldPoint(defGeoM.pTip, outerPos, outerScale, outerRot);
                 activeGuideLayer = ensureTargetGuideLayer(comp, activeHex, defWorldM, targetText);
             } else {
-                ensureTargetGuideLayer(comp, activeHex, [0, 0], targetText);
+                activeGuideLayer = ensureTargetGuideLayer(comp, activeHex, [0, 0], targetText);
             }
             if (activeGuideLayer) {
-                var gPosM = activeGuideLayer.property("Transform").property("Position").value;
+                var gPosM = getLayerPositionValue(activeGuideLayer);
                 targetLocalMain = worldPointToBalloonLocal(gPosM, outerPos, outerScale, outerRot);
             }
         } else {
             removeTargetGuideLayer(comp, activeHex);
+        }
+
+        if (tTokM) {
+            targetText = findLayerByCommentToken(comp, tTokM) || targetText;
+            stripCommentToken(targetText, tTokM);
+            targetBalloon = findChildBalloonForText(comp, targetText) || targetBalloon;
         }
 
         var geoData = computeBalloonAndTail(cInfo.bounds.width, cInfo.bounds.height, cfg, lineSpecsMain, targetLocalMain);
@@ -5770,6 +6031,7 @@
         // If Make Precomp is OFF, rig timing/animation directly in current comp
         if (!cfg.makePrecomp) {
             applyInOutAnimationRig(comp, targetText, targetBalloon, geoData, cInfo.bounds, cfg, null, "", activeHex);
+            activeGuideLayer = wantsTargetGuide ? findTargetGuideLayer(comp, activeHex) : null;
             if (activeGuideLayer) {
                 try { activeGuideLayer.moveBefore(targetText); } catch (eGMvT) {}
             }
@@ -5797,15 +6059,33 @@
         indicesToPrecomp.push(targetBalloon.index);
         indicesToPrecomp.sort(function (a, b) { return a - b; });
 
+        // Tag first non-precomped layer below our group so we can restore exact stacking slot after precompose()
+        var precompBelowTok = "";
+        var totalBeforePre = getCompLayerCount(comp);
+        for (si = indicesToPrecomp[0] + 1; si <= totalBeforePre; si++) {
+            var inSet = false;
+            for (var ii = 0; ii < indicesToPrecomp.length; ii++) {
+                if (indicesToPrecomp[ii] === si) { inSet = true; break; }
+            }
+            if (!inSet) {
+                var lBelow = getCompLayerAt(comp, si);
+                if (lBelow) {
+                    precompBelowTok = "[CB_PBLW_" + generateHexId(6) + "]";
+                    try { lBelow.comment = (lBelow.comment || "") + precompBelowTok; } catch (ePBT) { precompBelowTok = ""; }
+                    break;
+                }
+            }
+        }
+
         var actualHex = activeHex;
         env.precompHex = actualHex;
 
-        var insertSlot = indicesToPrecomp[0];
         var precompItem = comp.layers.precompose(indicesToPrecomp, precompName, true);
         precompItem.width = preW;
         precompItem.height = preH;
 
         // Inside precompItem: place centered textLayer at [preW/2, preH/2] with neutral local scale/rot
+        // (Note: innerBln is parented to innerTxt with Position = innerTxt.AnchorPoint, so it automatically moves with innerTxt!)
         var innerTxt = null;
         var innerBln = null;
         var innerCnt = getCompLayerCount(precompItem);
@@ -5816,11 +6096,9 @@
         }
         if (innerTxt) {
             try { innerTxt.threeDLayer = false; } catch (eI3) {}
-            var iTr = innerTxt.property("Transform");
-            iTr.property("Position").setValue([preW / 2, preH / 2]);
-            iTr.property("Scale").setValue([100, 100]);
-            var ir = iTr.property("Rotation") || iTr.property("Z Rotation");
-            if (ir) ir.setValue(0);
+            setLayerPositionSafe(innerTxt, preW / 2, preH / 2, 0);
+            setLayerScaleSafe(innerTxt, 100, 100, 100);
+            setLayerRotationSafe(innerTxt, 0);
             writeLayerStateEffect(innerTxt, env);
         }
         for (si = 1; si <= innerCnt; si++) {
@@ -5830,24 +6108,60 @@
             }
         }
 
-        // Configure precomp layer in parent comp with Zero-Shift visual lock
-        var precompLayer = getCompLayerAt(comp, insertSlot) || comp.layers.byName(precompName);
+        // Locate the true precompLayer by name / source FIRST (in native AE, precompose() places it at index 1, NOT insertSlot!)
+        var precompLayer = comp.layers.byName(precompName);
+        if (!precompLayer) {
+            var pcScanCnt = getCompLayerCount(comp);
+            for (si = 1; si <= pcScanCnt; si++) {
+                var pcCand = getCompLayerAt(comp, si);
+                if (pcCand && (pcCand.source === precompItem || pcCand.name === precompName)) {
+                    precompLayer = pcCand;
+                    break;
+                }
+            }
+        }
+
+        if (precompBelowTok) {
+            var liveBelow = findLayerByCommentToken(comp, precompBelowTok);
+            if (liveBelow) {
+                if (precompLayer && precompLayer !== liveBelow) {
+                    try { precompLayer.moveBefore(liveBelow); } catch (eMvPB) {}
+                }
+                stripCommentToken(liveBelow, precompBelowTok);
+                precompLayer = comp.layers.byName(precompName) || precompLayer;
+            }
+        } else if (precompLayer && indicesToPrecomp[0] > 1) {
+            // Precomped layers were at the bottom of the comp below other layers (e.g. Tail Target Null)
+            try { precompLayer.moveToEnd(); } catch (eMvEnd) {}
+            precompLayer = comp.layers.byName(precompName) || precompLayer;
+        }
+
         if (precompLayer) {
             try { precompLayer.threeDLayer = outer3D; } catch (eP3) {}
             try { if (precompLayer.canSetCollapseTransformation) precompLayer.collapseTransformation = true; } catch (eCT) {}
-            if (outerParent) {
-                try { precompLayer.parent = outerParent; } catch (ePP) {}
+            // Set parent BEFORE setting Position/Scale/Rotation so outerPos/outerRot are applied in parent space!
+            if (outerParentName) {
+                var parCnt = getCompLayerCount(comp);
+                for (si = 1; si <= parCnt; si++) {
+                    var parCand = getCompLayerAt(comp, si);
+                    if (parCand && parCand !== precompLayer && parCand.name === outerParentName) {
+                        try { precompLayer.parent = parCand; } catch (ePP) {}
+                        break;
+                    }
+                }
+            } else {
+                try { precompLayer.parent = null; } catch (ePP0) {}
             }
-            var pTr = precompLayer.property("Transform");
-            pTr.property("Anchor Point").setValue(outer3D ? [preW / 2, preH / 2, 0] : [preW / 2, preH / 2]);
-            pTr.property("Position").setValue(outer3D ? [outerPos[0], outerPos[1], outerPos[2] || 0] : [outerPos[0], outerPos[1]]);
-            pTr.property("Scale").setValue(outer3D ? [outerScale[0], outerScale[1], outerScale[2] || 100] : [outerScale[0], outerScale[1]]);
-            var pr = pTr.property("Rotation") || pTr.property("Z Rotation");
-            if (pr) pr.setValue(outerRot);
+            setLayerAnchorSafe(precompLayer, preW / 2, preH / 2, 0);
+            setLayerPositionSafe(precompLayer, outerPos[0], outerPos[1], outerPos[2] || 0);
+            setLayerScaleSafe(precompLayer, outerScale[0], outerScale[1], outerScale[2] || 100);
+            setLayerRotationSafe(precompLayer, outerRot);
             writeLayerStateEffect(precompLayer, env);
 
+            activeGuideLayer = wantsTargetGuide ? findTargetGuideLayer(comp, actualHex) : null;
             if (activeGuideLayer) {
                 try { activeGuideLayer.moveBefore(precompLayer); } catch (eGMvP) {}
+                precompLayer = comp.layers.byName(precompName) || precompLayer;
             }
 
             if (innerTxt && innerBln) {
@@ -5871,7 +6185,8 @@
      * Reverses the entire Comic Balloon process:
      *   - Unpacks precomposition if precomposed
      *   - Removes the Balloon layer, Target Guide Layer & animation artifacts
-     *   - Restores original text box, content, and transform properties from Effects
+     *   - Re-acquires the live unpacked Text Layer AFTER all layer removals so native AE never invalidates it
+     *   - Restores original text box, content, position, anchor point, scale, and rotation from Effects
      */
     function executeRemoveAndReverse() {
         var ctx = resolveTargetContext(true);
@@ -5883,31 +6198,75 @@
         var textLayer = null;
         var env = null;
         var remHex = "";
+        var restoreTok = "[CB_RESTORE_" + generateHexId(6) + "]";
 
         if (ctx.mode === "precomp") {
-            env = readLayerStateEffect(ctx.precompLayer) || readLayerStateEffect(ctx.textLayer);
+            var pLayR = ctx.precompLayer;
+            var inTxtR = ctx.textLayer;
+            env = readLayerStateEffect(pLayR) || readLayerStateEffect(inTxtR);
+
+            // If reverting an older precomp where env.orig was missing or held precomp-local [preW/2, preH/2],
+            // reconstruct accurate main-comp transform from pLayR BEFORE unpacking!
+            if (!env || !env.orig) {
+                var pPosR = getLayerPositionValue(pLayR);
+                var pScPR = getScaleProp(pLayR);
+                var pScR  = (pScPR && pScPR.value) ? pScPR.value : [100, 100, 100];
+                var pRotPR = getRotationProp(pLayR);
+                var pRotR = pRotPR ? (Number(pRotPR.value) || 0) : 0;
+                var inApPR = getAnchorProp(inTxtR);
+                var inApR = (inApPR && inApPR.value) ? inApPR.value : [0, 0, 0];
+                var sxR = (pScR[0] !== undefined ? pScR[0] : 100) / 100.0;
+                var syR = (pScR[1] !== undefined ? pScR[1] : 100) / 100.0;
+                var radR = pRotR * (Math.PI / 180.0);
+                var dxR = (inApR[0] || 0) * sxR;
+                var dyR = (inApR[1] || 0) * syR;
+                var fallbackOrig = capturePristineTextState(inTxtR);
+                fallbackOrig.anchorPoint = [0, 0, 0];
+                fallbackOrig.position = [
+                    pPosR[0] - (dxR * Math.cos(radR) - dyR * Math.sin(radR)),
+                    pPosR[1] - (dxR * Math.sin(radR) + dyR * Math.cos(radR)),
+                    pPosR[2] || 0
+                ];
+                fallbackOrig.scale = [pScR[0] !== undefined ? pScR[0] : 100, pScR[1] !== undefined ? pScR[1] : 100, pScR.length > 2 ? pScR[2] : 100];
+                fallbackOrig.rotation = pRotR;
+                fallbackOrig.threeDLayer = Boolean(pLayR.threeDLayer);
+                fallbackOrig.parentName = (pLayR.parent && pLayR.parent.name) ? pLayR.parent.name : "";
+                env = { version: 2, orig: fallbackOrig };
+            }
+
             remHex = trimStr(ctx.precompItem.name.replace(/^comic balloon\s+/i, "")) || ((env && env.precompHex) ? env.precompHex : "");
             var unpacked = unpackPrecompToParentComp(comp, ctx.precompLayer, ctx.precompItem, false);
             textLayer = unpacked.textLayer;
+            if (textLayer) {
+                try { textLayer.comment = (textLayer.comment || "") + restoreTok; } catch (eRTk1) {}
+            }
         } else {
             textLayer = ctx.textLayer;
             env = readLayerStateEffect(textLayer);
             remHex = (env && env.precompHex) ? env.precompHex : "";
+            if (textLayer) {
+                try { textLayer.comment = (textLayer.comment || "") + restoreTok; } catch (eRTk2) {}
+            }
             cleanupTextAnimationArtifacts(textLayer, ctx.balloonLayer);
             if (ctx.balloonLayer) {
                 try { ctx.balloonLayer.remove(); } catch (eRB) {}
             }
+            textLayer = findLayerByCommentToken(comp, restoreTok) || textLayer;
             // Remove any extra child balloon layers attached to textLayer
             var extraB = findChildBalloonForText(comp, textLayer);
             while (extraB) {
                 try { extraB.remove(); } catch (eEB) { break; }
+                textLayer = findLayerByCommentToken(comp, restoreTok) || textLayer;
                 extraB = findChildBalloonForText(comp, textLayer);
             }
         }
 
+        // Remove Target Null Layer BEFORE re-acquiring live textLayer so index shifts never invalidate textLayer!
         removeTargetGuideLayer(comp, remHex);
 
+        textLayer = findLayerByCommentToken(comp, restoreTok) || textLayer;
         if (textLayer) {
+            stripCommentToken(textLayer, restoreTok);
             if (env && env.orig) {
                 restoreTextLayerFromOrigState(comp, textLayer, env.orig);
             } else {
