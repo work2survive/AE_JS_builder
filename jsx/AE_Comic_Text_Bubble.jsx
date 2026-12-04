@@ -411,8 +411,8 @@
     // -------------------------------------------------------------------------
     // 2. Preset System (Built-in Defaults + Store, Rename, Delete, Open, Download)
     // -------------------------------------------------------------------------
-    var GEOMETRY_KEYS   = ["square", "rounded", "electric", "cloud", "explosion", "wobbly", "bubble_lines"];
-    var GEOMETRY_LABELS = ["Square", "Rounded Corners", "Electric", "Cloud Shape (Thoughts)", "Explosion / Shout", "Wobbly", "Bubble Lines"];
+    var GEOMETRY_KEYS   = ["square", "rounded", "electric", "cloud", "explosion", "wobbly", "bubble_lines", "blocky"];
+    var GEOMETRY_LABELS = ["Square", "Rounded Corners", "Electric", "Cloud Shape (Thoughts)", "Explosion / Shout", "Wobbly", "Bubble Lines", "Blocky"];
 
     var TAIL_KEYS       = ["none", "line", "triangle", "curved_triangle", "lightning", "clouds"];
     var TAIL_LABELS     = ["None", "Line", "Triangle Sharp", "Curved Triangle", "Lightning Shaped", "Thinking Clouds"];
@@ -734,6 +734,48 @@
                 outTime: 0.5,
                 makePrecomp: true
             },
+            "Blocky": {
+                geometry: "blocky",
+                padX: 24,
+                padY: 16,
+                cornerRadius: 14,
+                electricPoint: 58,
+                electricSkew: -22,
+                cloudPuffs: 12,
+                cloudDepth: 42,
+                cloudWidthRand: 0,
+                spikeCount: 18,
+                spikeDepth: 85,
+                spikeWidthRand: 0,
+                wobblyWaves: 0,
+                wobblyDepth: 0,
+                wobblyWidthRand: 65,
+                tailStyle: "triangle",
+                tailPosition: 54,
+                tailStartWidth: 2.5,
+                tailStart: 52.75,
+                tailEnd: 55.25,
+                tailOffset: 0,
+                tailLength: 80,
+                tailAngle: 12,
+                fillEnabled: true,
+                fillColor: "#FFFFFF",
+                fillOpacity: 100,
+                strokeStyle: "solid",
+                strokeColor: "#111111",
+                strokeWidth: 5,
+                strokeMinWidth: 2,
+                strokeMaxWidth: 9,
+                dotGap: 12,
+                animStyle: "none",
+                startDelay: 0,
+                inTime: 0.6,
+                readTime: 2.0,
+                linkReadTime: true,
+                secPer25: 1.2,
+                outTime: 0.5,
+                makePrecomp: true
+            },
             "Whisper Dotted": {
                 geometry: "rounded",
                 padX: 36,
@@ -871,7 +913,7 @@
         }
 
         var gKey = def.geometry;
-        if (raw.geometry === "square" || raw.geometry === "rounded" || raw.geometry === "electric" || raw.geometry === "cloud" || raw.geometry === "explosion" || raw.geometry === "wobbly" || raw.geometry === "bubble_lines") {
+        if (raw.geometry === "square" || raw.geometry === "rounded" || raw.geometry === "electric" || raw.geometry === "cloud" || raw.geometry === "explosion" || raw.geometry === "wobbly" || raw.geometry === "bubble_lines" || raw.geometry === "blocky") {
             gKey = raw.geometry;
         } else if (raw.geometry === "dyamond" || raw.geometry === "diamond") {
             gKey = "wobbly";
@@ -2551,26 +2593,98 @@
     }
 
     /**
-     * Builds the unified closed clockwise perimeter for "bubble_lines" ("Bubble Lines"):
-     * inflates each text line like a thick marker highlight and merges all line bands
+     * Groups contiguous text lines whose width difference is no bigger than `maxRelDiff` (10%)
+     * into unified single rectangular blocks (`left = minLeft`, `right = maxRight`),
+     * used by the "blocky" ("Blocky") bubble shape.
+     */
+    function mergeContiguousBlockyLines(lines, maxRelDiff) {
+        if (!lines || lines.length <= 1) return lines;
+        var tol = (typeof maxRelDiff === "number" ? maxRelDiff : 0.10) + 1e-6;
+        var merged = [];
+        var nL = lines.length;
+        var bStart = 0;
+
+        while (bStart < nL) {
+            var first = lines[bStart];
+            var wFirst = Math.max(1.0, first.right - first.left);
+            var minW = wFirst;
+            var maxW = wFirst;
+            var prevW = wFirst;
+            var blockL = first.left;
+            var blockR = first.right;
+            var bEnd = bStart;
+
+            while (bEnd + 1 < nL) {
+                var cand = lines[bEnd + 1];
+                var wCand = Math.max(1.0, cand.right - cand.left);
+                var adjDiff = Math.abs(wCand - prevW) / Math.max(wCand, prevW);
+                var nextMinW = Math.min(minW, wCand);
+                var nextMaxW = Math.max(maxW, wCand);
+                var spanDiff = (nextMaxW - nextMinW) / nextMaxW;
+
+                if (adjDiff <= tol && spanDiff <= tol) {
+                    bEnd++;
+                    minW = nextMinW;
+                    maxW = nextMaxW;
+                    prevW = wCand;
+                    if (cand.left < blockL) blockL = cand.left;
+                    if (cand.right > blockR) blockR = cand.right;
+                } else {
+                    break;
+                }
+            }
+
+            for (var k = bStart; k <= bEnd; k++) {
+                merged.push({
+                    left: blockL,
+                    right: blockR,
+                    cy: lines[k].cy,
+                    fontH: lines[k].fontH
+                });
+            }
+            bStart = bEnd + 1;
+        }
+
+        return merged;
+    }
+
+    /**
+     * Builds the unified closed clockwise perimeter for "bubble_lines" ("Bubble Lines")
+     * and "blocky" ("Blocky"):
+     * inflates each text line (or merged 10%-width block) and unions all bands
      * into a single y-monotone contour with smooth rounded outer corners & inner step fillets.
      */
     function buildBubbleLinesPerimeterSegments(textW, textH, cfg, lineSpecs) {
+        var isBlocky = (cfg.geometry === "blocky");
         var effPadX = Math.max(6, cfg.padX !== undefined ? cfg.padX : 24);
         var effPadY = Math.max(4, cfg.padY !== undefined ? cfg.padY : 16);
         var lines = lineSpecs;
 
         if (!lines || lines.length === 0) {
             if (cfg._isPreviewIcon) {
-                var pH = textH / 3.0;
-                lines = [
-                    { left: -textW * 0.50, right: textW * 0.50, cy: -textH * 0.34, fontH: pH },
-                    { left: -textW * 0.50, right: textW * 0.24, cy: 0,             fontH: pH },
-                    { left: -textW * 0.50, right: -textW * 0.04, cy: textH * 0.34, fontH: pH }
-                ];
+                if (isBlocky) {
+                    var pHB = textH / 4.0;
+                    lines = [
+                        { left: -textW * 0.50, right: textW * 0.50, cy: -textH * 0.36, fontH: pHB },
+                        { left: -textW * 0.50, right: textW * 0.44, cy: -textH * 0.12, fontH: pHB },
+                        { left: -textW * 0.50, right: textW * 0.12, cy:  textH * 0.12, fontH: pHB },
+                        { left: -textW * 0.50, right: textW * 0.08, cy:  textH * 0.36, fontH: pHB }
+                    ];
+                } else {
+                    var pH = textH / 3.0;
+                    lines = [
+                        { left: -textW * 0.50, right: textW * 0.50, cy: -textH * 0.34, fontH: pH },
+                        { left: -textW * 0.50, right: textW * 0.24, cy: 0,             fontH: pH },
+                        { left: -textW * 0.50, right: -textW * 0.04, cy: textH * 0.34, fontH: pH }
+                    ];
+                }
             } else {
                 lines = [{ left: -textW * 0.5, right: textW * 0.5, cy: 0, fontH: textH }];
             }
+        }
+
+        if (isBlocky) {
+            lines = mergeContiguousBlockyLines(lines, 0.10);
         }
 
         var nL = lines.length;
@@ -2595,8 +2709,8 @@
             });
         }
 
-        // Snap near-equal left/right line edges (< 4px) so almost-identical lines form a flush wall
-        var snapTol = cfg._isPreviewIcon ? 1.5 : 5.0;
+        // Snap near-equal left/right line edges (< 5px in Bubble Lines; sub-pixel 0.25px in Blocky so >10% steps stay exact)
+        var snapTol = isBlocky ? 0.25 : (cfg._isPreviewIcon ? 1.5 : 5.0);
         for (i = 0; i < rects.length - 1; i++) {
             if (Math.abs(rects[i + 1].L - rects[i].L) < snapTol) {
                 var minL = Math.min(rects[i].L, rects[i + 1].L);
@@ -3330,7 +3444,7 @@
         var b = h / 2 + wobblePad;
         var segs = [];
 
-        if (geom === "bubble_lines") {
+        if (geom === "bubble_lines" || geom === "blocky") {
             var blCfg = cfg;
             if (wobblePad > 0.5) {
                 blCfg = cloneObject(cfg);
@@ -5190,7 +5304,7 @@
             capR = 2;
         } else if (cfg.geometry === "electric") {
             capR = Math.min(bodyHalfW * 0.80, Math.max(14, bodyHalfW - halfTextW));
-        } else if (cfg.geometry === "rounded" || cfg.geometry === "wobbly" || cfg.geometry === "bubble_lines") {
+        } else if (cfg.geometry === "rounded" || cfg.geometry === "wobbly" || cfg.geometry === "bubble_lines" || cfg.geometry === "blocky") {
             capR = Math.min(bodyHalfW * 0.9, Math.max(4, cfg.cornerRadius || 0));
         } else {
             capR = Math.min(bodyHalfW * 0.65, 22);
@@ -6018,7 +6132,7 @@
             var hexCode = trimStr(pItem.name.replace(/^comic balloon\s+/i, "")) || existingEnv.precompHex || preferredHex || generateHexId(4);
 
             var centered = centerTextAnchorZeroShift(pItem, innerText);
-            var lineSpecsPre = (cfg.geometry === "bubble_lines") ? measureTextLineBoxes(pItem, innerText, centered.bounds) : null;
+            var lineSpecsPre = (cfg.geometry === "bubble_lines" || cfg.geometry === "blocky") ? measureTextLineBoxes(pItem, innerText, centered.bounds) : null;
 
             var targetLocalPre = null;
             var pLayerTok1 = "[CB_PL_" + generateHexId(6) + "]";
@@ -6121,7 +6235,7 @@
         var outer3D    = Boolean(targetText.threeDLayer);
 
         // Build Balloon + Tail Geometry & linked child Shape Layer
-        var lineSpecsMain = (cfg.geometry === "bubble_lines") ? measureTextLineBoxes(comp, targetText, cInfo.bounds) : null;
+        var lineSpecsMain = (cfg.geometry === "bubble_lines" || cfg.geometry === "blocky") ? measureTextLineBoxes(comp, targetText, cInfo.bounds) : null;
         var targetLocalMain = null;
         var activeGuideLayer = null;
 
@@ -6897,13 +7011,13 @@
                     ctrlCornerRadius.setValue(0, false);
                 } else if ((key === "rounded" || key === "wobbly") && lastManualGeomKey === "electric" && ctrlCornerRadius.getValue() <= 0) {
                     ctrlCornerRadius.setValue(28, false);
-                } else if (key === "bubble_lines" && lastManualGeomKey === "electric" && ctrlCornerRadius.getValue() <= 0) {
-                    ctrlCornerRadius.setValue(18, false);
+                } else if ((key === "bubble_lines" || key === "blocky") && lastManualGeomKey === "electric" && ctrlCornerRadius.getValue() <= 0) {
+                    ctrlCornerRadius.setValue(key === "blocky" ? 14 : 18, false);
                 }
             }
             lastManualGeomKey = key;
 
-            ctrlCornerRadius.group.enabled   = (key === "rounded" || key === "electric" || key === "wobbly" || key === "bubble_lines");
+            ctrlCornerRadius.group.enabled   = (key === "rounded" || key === "electric" || key === "wobbly" || key === "bubble_lines" || key === "blocky");
             ctrlElectricPoint.group.enabled  = (key === "electric");
             ctrlElectricSkew.group.enabled   = (key === "electric");
             ctrlCloudPuffs.group.enabled     = (key === "cloud");
@@ -7646,11 +7760,12 @@
         }
 
         function buildPreviewOutlineData(baseW, baseH, cfg) {
+            var isLineShape = (cfg.geometry === "bubble_lines" || cfg.geometry === "blocky");
             var pCfg = {
                 geometry: cfg.geometry,
-                padX: cfg.geometry === "bubble_lines" ? 9 : (cfg.geometry === "electric" ? 10 : 12),
-                padY: cfg.geometry === "bubble_lines" ? 5 : 8,
-                cornerRadius: Math.min(cfg.geometry === "bubble_lines" ? 6 : 12, cfg.cornerRadius * 0.4),
+                padX: isLineShape ? 9 : (cfg.geometry === "electric" ? 10 : 12),
+                padY: isLineShape ? 5 : 8,
+                cornerRadius: Math.min(isLineShape ? 6 : 12, cfg.cornerRadius * 0.4),
                 electricPoint: cfg.electricPoint,
                 electricSkew: cfg.electricSkew,
                 cloudPuffs: cfg.cloudPuffs,
