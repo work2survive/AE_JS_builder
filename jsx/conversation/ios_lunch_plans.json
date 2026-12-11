@@ -1,40 +1,71 @@
 {
   "$schema": "./conversation_schema.json",
-  "version": "1.0",
+  "version": "2.0",
   "header": {
-    "title": "Weekend Lunch Plans (iOS 12h Demo)",
+    "title": "Weekend Lunch Plans (12h Comic Demo)",
     "contactName": "Sam Carter",
-    "contactStatus": "iMessage",
-    "platform": "iOS Message",
+    "contactStatus": "Lunch Crew",
+    "preset": "Hand-Drawn Wobbly",
     "theme": "light",
     "initialTimestamp": "11:45 AM",
     "timeFormat": "12h",
     "showTimestamps": true,
     "realDelayBetweenBubbles": 1.0,
     "fakeDelayBetweenBubbles": "+00:01",
+    "showReactions": true,
+    "reactionDelay": 0.45,
+    "seed": 31415,
     "typography": {
       "fontFamily": "SF Pro (Apple / iOS)",
       "emojiFont": "Auto (Preset Default)",
       "textWrap": "pretty",
-      "bubbleWidth": 0,
       "maxBubbleWidth": 320,
       "textSize": 20,
-      "innerPaddingOffset": 0,
-      "leadingPercent": 100,
-      "bubbleGap": 18
+      "leadingPercent": 110,
+      "bubbleGap": 24
+    },
+    "balloon": {
+      "geometry": "wobbly",
+      "padX": 26,
+      "padY": 18,
+      "cornerRadius": 20,
+      "electricPoint": 58,
+      "electricSkew": -22,
+      "cloudPuffs": 12,
+      "cloudDepth": 42,
+      "cloudWidthRand": 20,
+      "spikeCount": 16,
+      "spikeDepth": 75,
+      "spikeWidthRand": 25,
+      "wobblyWaves": 8,
+      "wobblyDepth": 16,
+      "wobblyWidthRand": 65,
+      "tailStyle": "curved_triangle",
+      "tailLength": 34,
+      "tailStartWidth": 2.2,
+      "tailAngle": 10,
+      "tailCurve": 40,
+      "smartGroupTails": false
     },
     "appearance": {
-      "showTail": true,
-      "smartGroupTails": false,
-      "statusIconStyle": "standard",
-      "statusIconMode": "auto",
+      "fillEnabled": true,
+      "fillOpacity": 100,
+      "strokeStyle": "solid",
+      "strokeWidth": 3.5,
+      "strokeMinWidth": 2,
+      "strokeMaxWidth": 6,
+      "dotGap": 12,
       "colors": {
-        "sentBubble": "#007AFF",
-        "sentText": "#FFFFFF",
-        "sentTime": "#CCE4FF",
-        "receivedBubble": "#E9E9EB",
-        "receivedText": "#000000",
-        "receivedTime": "#8E8E93"
+        "sentFill": "#BAE6FD",
+        "sentStroke": "#1E293B",
+        "sentText": "#0F172A",
+        "sentTime": "#334155",
+        "receivedFill": "#FFFFFF",
+        "receivedStroke": "#1E293B",
+        "receivedText": "#0F172A",
+        "receivedTime": "#64748B",
+        "reactionFill": "#FFFBEB",
+        "reactionStroke": "#1E293B"
       }
     },
     "screen": {
@@ -43,35 +74,38 @@
       "width": 460,
       "height": 820,
       "innerPadding": 24,
-      "backgroundColor": "#FFFFFF",
+      "backgroundColor": "#FEF9EF",
       "cornerRadius": 40,
       "autoScroll": true,
       "clipOverflow": true,
-      "scrollDurationFrames": 8,
-      "useScreenAsMask": true
+      "useScreenAsMask": true,
+      "scrollDurationFrames": 8
     },
     "animation": {
-      "animateEntrance": true,
-      "bubbleGrowFrames": 5,
-      "typewriterFrames": 5,
-      "textAnimationEffect": "none",
-      "animationDecayFrames": 30,
-      "animationSpeed": 100,
-      "animationIntensity": 100
+      "animStyle": "clementine",
+      "enableIn": true,
+      "inTime": 0.45,
+      "enableOut": false,
+      "outTime": 0.45,
+      "readTime": 2.0,
+      "linkReadTime": true,
+      "secPer25": 1.2,
+      "textAnimationEffect": "none"
     }
   },
   "messages": [
     {
       "id": "ios_01",
       "type": "received",
-      "dialogType": "text",
       "text": "Morning! Still on for tacos today? 🌮",
-      "realDelay": 0.2
+      "realDelay": 0.2,
+      "reactions": [
+        { "emoji": "🌮", "count": 1, "delay": 0.4 }
+      ]
     },
     {
       "id": "ios_02",
       "type": "sent",
-      "dialogType": "text",
       "text": "100%! I've been thinking about them all week 😋",
       "realDelay": 1.0,
       "timestamp": "+00:01"
@@ -79,7 +113,6 @@
     {
       "id": "ios_03",
       "type": "received",
-      "dialogType": "text",
       "text": "Haha same! Should we meet at 12:30?",
       "realDelay": 1.8,
       "timestamp": "12:00 PM"
@@ -87,7 +120,6 @@
     {
       "id": "ios_04",
       "type": "sent",
-      "dialogType": "text",
       "text": "12:30 works great. See you at La Taqueria! 🙌",
       "realDelay": 1.2,
       "timestamp": "+00:03",
@@ -97,7 +129,6 @@
     {
       "id": "ios_05",
       "type": "received",
-      "dialogType": "text",
       "text": "I just got here a bit early — grabbing a table on the patio! ☀️",
       "realDelay": 1.5,
       "timestamp": "+00:15"
@@ -105,7 +136,6 @@
     {
       "id": "ios_06",
       "type": "sent",
-      "dialogType": "text",
       "text": "Awesome! Weather is gorgeous out today 🌴",
       "realDelay": 1.0,
       "timestamp": "+00:01"
@@ -113,23 +143,27 @@
     {
       "id": "ios_07",
       "type": "received",
-      "dialogType": "text",
       "text": "Got a corner booth outside and ordered chips & guac for the table 🥑✨",
       "realDelay": 1.8,
-      "timestamp": "+00:04"
+      "timestamp": "+00:04",
+      "reactions": [
+        { "emoji": "🥑", "count": 2, "delay": 0.45 },
+        { "emoji": "😍", "count": 1, "delay": 0.65 }
+      ]
     },
     {
       "id": "ios_08",
       "type": "sent",
-      "dialogType": "text",
       "text": "Best news all week!! Parking right now, see you in 60 seconds! 🏃‍♂️",
       "realDelay": 1.4,
-      "timestamp": "+00:02"
+      "timestamp": "+00:02",
+      "balloon": {
+        "geometry": "bubble_lines"
+      }
     },
     {
       "id": "ios_09",
       "type": "received",
-      "dialogType": "text",
       "text": "Waving at you from the patio right under the yellow umbrella! 👋🍹",
       "realDelay": 1.2,
       "timestamp": "+00:01"
@@ -137,15 +171,16 @@
     {
       "id": "ios_10",
       "type": "sent",
-      "dialogType": "text",
       "text": "Just walked through the gate, spotted you! 😎",
       "realDelay": 1.0,
-      "timestamp": "+00:01"
+      "timestamp": "+00:01",
+      "reactions": [
+        { "emoji": "😎", "count": 1, "delay": 0.35 }
+      ]
     },
     {
       "id": "ios_11",
       "type": "received",
-      "dialogType": "text",
       "text": "The fresh carnitas and fish tacos just arrived too, perfect timing! 🌮🔥",
       "realDelay": 1.5,
       "timestamp": "+00:01"
@@ -153,7 +188,6 @@
     {
       "id": "ios_12",
       "type": "sent",
-      "dialogType": "text",
       "text": "Oh man, that looks and smells incredible! Digging in! 🙌🎉",
       "realDelay": 1.2,
       "timestamp": "+00:01",
@@ -162,10 +196,12 @@
     {
       "id": "ios_13",
       "type": "received",
-      "dialogType": "text",
       "text": "Cheers to Friday lunch! 🍻🌮",
       "realDelay": 1.0,
-      "timestamp": "+00:02"
+      "timestamp": "+00:02",
+      "reactions": [
+        { "emoji": "🍻", "count": 2, "delay": 0.4 }
+      ]
     }
   ]
 }

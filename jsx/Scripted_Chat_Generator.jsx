@@ -1,135 +1,180 @@
 // =============================================================================
 // ADOBE AFTER EFFECTS EXTENDSCRIPT & SCRIPTUI PANEL:
-// SCRIPTED CHAT GENERATOR v1.0.1
-// Repository: https://github.com/work2survive/AE_scripted_Chat
-// Based on:   https://github.com/work2survive/AE_message_bubble
+// AE SCRIPTED COMIC CHAT GENERATOR (Scripted_Chat_Generator.jsx v2.0.0)
 // =============================================================================
 //
-// PURPOSE:
-//   Generates complete, animated multi-bubble chat conversations in After Effects
-//   (similar to FakeDetail.com, but fully animated & expression-rigged).
-//   Reads scripted conversations from JSON files inside the "conversation"
-//   subfolder (or imported directly into After Effects).
+// Rebuilt from the ground up on top of:
+//   - AE-comic-text-bubble   (8 comic balloon geometries, 6 tail styles, wobbly
+//                             outlines, variable/dotted strokes, Clementine /
+//                             Bloat / Sparse Dotted / Rovi animations, Seed)
+//   - AE-text-precomp        (Zero-shift precomposition with non-clipping bounds)
+//   - AE-Align-AnchorPoint   (Exact center anchor alignment without shift)
+//   - AE-advanced-text-wrap  (pretty / balance / auto / none text wrapping)
+//   - AE-replace-color-emojis / AE-Text-Highlight compatible layer structure
 //
-// KEY CAPABILITIES:
-//   1. Conversation JSON Management ("conversation" subfolder):
-//      - Top-of-UI pull-down automatically detects all .json files in "conversation/".
-//      - Also detects .json FootageItems imported directly into After Effects.
-//      - JSON header stores all common conversation settings (platform, theme,
-//        initial timestamp, 12h/24h format, real/fake delays, typography, colors,
-//        screen layout, and animations).
-//   2. Smart Timestamps & Real vs. Fake Delays:
-//      - Initial timestamp in header & UI, with automatic calculation for all
-//        subsequent sent and received bubbles in 24h (14:32) or 12h (2:32 PM) format.
-//      - Differentiates "Real Delay" (actual seconds in AE timeline before next
-//        bubble appears) from "Fake Delay" (clock time increment on the timestamp).
-//      - Per-bubble overrides:
-//        * Specific time without '+' (e.g. "14:32") -> uses that clock time directly.
-//        * Relative fake delay with '+' (e.g. "+14:32" or "+00:05") -> adds hours:minutes
-//          to the previous bubble's timestamp.
-//        * Per-bubble "realDelay" (e.g. 2 seconds for "Hey, are you at home?") while
-//          all other bubbles use the header/UI default (e.g. 1.0s).
-//   3. Automatic Chat Screen Scrolling:
-//      - Automatically scrolls the conversation upward with smooth easing once
-//        message bubbles overflow the vertical inner height of the chat screen.
-//   4. Screen Tab:
-//      - Controls Chat Screen visibility, opacity, width & height, inner padding,
-//        background color, corner roundness, overflow clipping, and scroll speed.
-//   5. Built on the AE_message_bubble Engine:
-//      - Full single-path Bézier rounded rectangle + tail geometry, emoji font
-//        range formatting, RCS circled checks & standard checks, and iOS 18 text effects.
-//      - Schema & builder hooks ready for future RCS dialogs (images, videos,
-//        carousels, and action buttons).
+// Features:
+//   - Multi-message animated comic chat conversations from /conversation/*.json
+//   - Emoji Reactions ("reactions": [{ emoji, count, delay }]) with bounce pop-in
+//   - Automatic timestamps (24h / 12h), independent real vs. fake delays
+//   - Per-message comic balloon, tail, stroke, color & animation overrides
+//   - Automatic vertical overflow scrolling & screen mask clipping
+//   - ES3-safe for Adobe After Effects CS6 - CC 2026+ & AE_JS_builder
 // =============================================================================
 
 (function (thisObj) {
     "use strict";
 
-    var SCRIPT_VERSION = "v1.0.1";
+    var SCRIPT_NAME    = "AE Scripted Comic Chat";
+    var SCRIPT_VERSION = "v2.0.0";
+    var REPO_URL       = "https://github.com/work2survive/AE_scripted_Chat";
+    var COMIC_BUBBLE_URL = "https://github.com/work2survive/AE-comic-text-bubble";
+    var PRECOMP_URL    = "https://github.com/work2survive/AE-text-precomp";
+    var ALIGN_URL      = "https://github.com/work2survive/AE-Align-AnchorPoint";
+    var EMOJIS_URL     = "https://github.com/work2survive/AE-replace-color-emojis";
+    var WRAP_URL       = "https://github.com/work2survive/AE-advanced-text-wrap";
+    var HIGHLIGHT_URL  = "https://github.com/work2survive/AE-Text-Highlight";
+    var LIVE_DEMO_URL  = "https://work2survive.github.io/AE_JS_builder/?jsx=Scripted_Chat_Generator.jsx&autobuild=true";
 
-    // -------------------------------------------------------------------------
-    // 1. Constants, JSON Polyfill & Utility Helpers
-    // -------------------------------------------------------------------------
-    var MAX_CHARS = 500;
-    var PRESETS_FOLDER_NAME = "message bubble presets";
-    var PRESETS_FILE_NAME = "presets.json";
-    var CONVERSATION_FOLDER_NAME = "conversation";
+    // =========================================================================
+    // 1. SAFE ENVIRONMENT, POLYFILLS & ES3 JSON HELPERS
+    // =========================================================================
+    var globalObj = (typeof $ !== "undefined" && typeof $.global !== "undefined")
+        ? $.global
+        : (typeof globalThis !== "undefined" ? globalThis : (typeof window !== "undefined" ? window : this));
 
-    var JSONPolyfill = (typeof JSON !== "undefined" && JSON.parse && JSON.stringify) ? JSON : {
-        parse: function (str) {
-            return eval("(" + str + ")");
-        },
-        stringify: function (obj, replacer, space) {
-            var indent = (typeof space === "number") ? new Array(space + 1).join(" ") : (space || "  ");
-            function ser(val, depth) {
-                if (val === null || val === undefined) return "null";
-                if (typeof val === "boolean" || typeof val === "number") return String(val);
-                if (typeof val === "string") {
-                    return '"' + val.replace(/\\/g, "\\\\")
-                                    .replace(/"/g, '\\"')
-                                    .replace(/\r/g, "\\r")
-                                    .replace(/\n/g, "\\n")
-                                    .replace(/\t/g, "\\t") + '"';
-                }
-                var padCur = indent ? new Array(depth + 1).join(indent) : "";
-                var padNext = indent ? new Array(depth + 2).join(indent) : "";
-                var nl = indent ? "\n" : "";
-                var sep = indent ? ": " : ":";
-                if (val instanceof Array) {
-                    if (val.length === 0) return "[]";
-                    var arrItems = [];
-                    for (var i = 0; i < val.length; i++) {
-                        arrItems.push(padNext + ser(val[i], depth + 1));
-                    }
-                    return "[" + nl + arrItems.join("," + nl) + nl + padCur + "]";
-                }
-                if (typeof val === "object") {
-                    var keys = [];
-                    for (var k in val) {
-                        if (val.hasOwnProperty(k) && typeof val[k] !== "function" && val[k] !== undefined) {
-                            keys.push(k);
-                        }
-                    }
-                    if (keys.length === 0) return "{}";
-                    var objItems = [];
-                    for (var j = 0; j < keys.length; j++) {
-                        var key = keys[j];
-                        objItems.push(padNext + ser(String(key), depth + 1) + sep + ser(val[key], depth + 1));
-                    }
-                    return "{" + nl + objItems.join("," + nl) + nl + padCur + "}";
-                }
-                return "null";
+    if (typeof $ === "undefined") {
+        globalObj.$ = {
+            global: globalObj,
+            writeln: function (msg) {
+                if (typeof console !== "undefined" && console.log) console.log(msg);
             }
-            return ser(obj, 0);
-        }
-    };
+        };
+    } else if (typeof $.global === "undefined") {
+        $.global = globalObj;
+    }
+
+    var ShapeClass = (typeof Shape !== "undefined")
+        ? Shape
+        : (globalObj.Shape || ((typeof window !== "undefined") ? window.Shape : null) || function () {
+            this.vertices = [];
+            this.inTangents = [];
+            this.outTangents = [];
+            this.closed = true;
+        });
 
     function trimStr(s) {
         if (s === null || s === undefined) return "";
         return String(s).replace(/^\s+|\s+$/g, "");
     }
 
-    function hexToRgb(hex) {
-        if (!hex) return [0.5, 0.5, 0.5];
-        var str = String(hex);
-        if (str.indexOf("rgba") === 0 || str.indexOf("rgb") === 0) {
-            var m = str.match(/[\d.]+/g);
-            if (m && m.length >= 3) {
-                return [
-                    Math.max(0, Math.min(1, parseFloat(m[0]) / 255)),
-                    Math.max(0, Math.min(1, parseFloat(m[1]) / 255)),
-                    Math.max(0, Math.min(1, parseFloat(m[2]) / 255))
-                ];
+    function clampNum(v, lo, hi, fallback) {
+        var n = parseFloat(v);
+        if (isNaN(n)) return (fallback !== undefined ? fallback : lo);
+        if (n < lo) return lo;
+        if (n > hi) return hi;
+        return n;
+    }
+
+    function escapeJsonStr(str) {
+        return String(str)
+            .replace(/\\/g, "\\\\")
+            .replace(/"/g, '\\"')
+            .replace(/\r/g, "\\r")
+            .replace(/\n/g, "\\n")
+            .replace(/\t/g, "\\t");
+    }
+
+    function es3Stringify(val, indent, depth) {
+        var d = depth || 0;
+        var pad = "";
+        var innerPad = "";
+        var i;
+        if (indent) {
+            for (i = 0; i < d; i++) pad += indent;
+            for (i = 0; i <= d; i++) innerPad += indent;
+        }
+        if (val === null || val === undefined) return "null";
+        var t = typeof val;
+        if (t === "boolean") return val ? "true" : "false";
+        if (t === "number") return isFinite(val) ? String(val) : "null";
+        if (t === "string") return '"' + escapeJsonStr(val) + '"';
+        if (val instanceof Array || Object.prototype.toString.call(val) === "[object Array]") {
+            if (val.length === 0) return "[]";
+            var aParts = [];
+            for (i = 0; i < val.length; i++) {
+                aParts.push(es3Stringify(val[i], indent, d + 1));
             }
+            if (indent) {
+                return "[\n" + innerPad + aParts.join(",\n" + innerPad) + "\n" + pad + "]";
+            }
+            return "[" + aParts.join(",") + "]";
         }
-        str = str.replace("#", "");
-        if (str.length === 3) {
-            str = str.charAt(0) + str.charAt(0) +
-                  str.charAt(1) + str.charAt(1) +
-                  str.charAt(2) + str.charAt(2);
+        if (t === "object") {
+            var oParts = [];
+            for (var k in val) {
+                if (val.hasOwnProperty(k) && typeof val[k] !== "function" && val[k] !== undefined) {
+                    var sep = indent ? ": " : ":";
+                    oParts.push('"' + escapeJsonStr(k) + '"' + sep + es3Stringify(val[k], indent, d + 1));
+                }
+            }
+            if (oParts.length === 0) return "{}";
+            if (indent) {
+                return "{\n" + innerPad + oParts.join(",\n" + innerPad) + "\n" + pad + "}";
+            }
+            return "{" + oParts.join(",") + "}";
         }
-        var num = parseInt(str, 16);
-        if (isNaN(num)) return [0.5, 0.5, 0.5];
+        return "null";
+    }
+
+    var JSONSafe = {
+        stringify: function (obj, pretty) {
+            if (typeof JSON !== "undefined" && JSON && typeof JSON.stringify === "function") {
+                try { return JSON.stringify(obj, null, pretty ? 2 : 0); } catch (e) {}
+            }
+            return es3Stringify(obj, pretty ? "  " : "", 0);
+        },
+        parse: function (str) {
+            if (!str || typeof str !== "string") return null;
+            if (typeof JSON !== "undefined" && JSON && typeof JSON.parse === "function") {
+                return JSON.parse(str);
+            }
+            return eval("(" + str + ")");
+        }
+    };
+
+    function cloneObject(obj) {
+        return JSONSafe.parse(JSONSafe.stringify(obj, false));
+    }
+
+    function generateHexId(len) {
+        var chars = "0123456789ABCDEF";
+        var n = len || 4;
+        var out = "";
+        for (var i = 0; i < n; i++) {
+            out += chars.charAt(Math.floor(Math.random() * 16));
+        }
+        return out;
+    }
+
+    function hexToRgb(hex) {
+        if (!hex) return [1.0, 1.0, 1.0];
+        var str = String(hex);
+        var rgbaM = str.match(/rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/i);
+        if (rgbaM) {
+            return [
+                clampNum(parseFloat(rgbaM[1]) / 255, 0, 1, 1),
+                clampNum(parseFloat(rgbaM[2]) / 255, 0, 1, 1),
+                clampNum(parseFloat(rgbaM[3]) / 255, 0, 1, 1)
+            ];
+        }
+        var clean = str.replace("#", "");
+        if (clean.length === 3) {
+            clean = clean.charAt(0) + clean.charAt(0) +
+                    clean.charAt(1) + clean.charAt(1) +
+                    clean.charAt(2) + clean.charAt(2);
+        }
+        var num = parseInt(clean, 16);
+        if (isNaN(num)) return [1.0, 1.0, 1.0];
         return [
             ((num >> 16) & 255) / 255,
             ((num >> 8) & 255) / 255,
@@ -138,430 +183,257 @@
     }
 
     function rgbToHex(rgb) {
-        if (!rgb || rgb.length < 3) return "#888888";
-        var r = Math.round(Math.max(0, Math.min(1, rgb[0])) * 255).toString(16);
-        var g = Math.round(Math.max(0, Math.min(1, rgb[1])) * 255).toString(16);
-        var b = Math.round(Math.max(0, Math.min(1, rgb[2])) * 255).toString(16);
-        if (r.length < 2) r = "0" + r;
-        if (g.length < 2) g = "0" + g;
-        if (b.length < 2) b = "0" + b;
-        return "#" + (r + g + b).toUpperCase();
+        var r = Math.max(0, Math.min(255, Math.round((rgb[0] || 0) * 255)));
+        var g = Math.max(0, Math.min(255, Math.round((rgb[1] || 0) * 255)));
+        var b = Math.max(0, Math.min(255, Math.round((rgb[2] || 0) * 255)));
+        var toHex = function (n) {
+            var s = n.toString(16).toUpperCase();
+            return s.length < 2 ? "0" + s : s;
+        };
+        return "#" + toHex(r) + toHex(g) + toHex(b);
     }
 
-    function getLayer(comp, nameOrIndex) {
-        if (!comp || !comp.layers) return null;
+    function openExternalUrl(url) {
+        if (!url) return;
         try {
-            if (typeof comp.layer === "function") {
-                var l = comp.layer(nameOrIndex);
-                if (l) return l;
+            if (typeof window !== "undefined" && typeof window.open === "function") {
+                window.open(url, "_blank");
+                return;
             }
-        } catch (e) {}
+        } catch (eWin) {}
         try {
-            if (typeof nameOrIndex === "string" && typeof comp.layers.byName === "function") {
-                var l2 = comp.layers.byName(nameOrIndex);
-                if (l2) return l2;
+            if (typeof system !== "undefined" && typeof system.callSystem === "function") {
+                var isMac = ($.os && $.os.indexOf("Mac") !== -1);
+                if (isMac) system.callSystem('open "' + url + '"');
+                else system.callSystem('cmd.exe /c start "" "' + url + '"');
             }
-        } catch (e2) {}
-        if (typeof nameOrIndex === "number") {
-            return comp.layers[nameOrIndex - 1] || null;
+        } catch (eSys) {}
+    }
+
+    // =========================================================================
+    // 2. DETERMINISTIC SEEDED PRNG (From AE-comic-text-bubble)
+    // =========================================================================
+    function imul32(a, b) {
+        var ah = (a >>> 16) & 0xffff;
+        var al = a & 0xffff;
+        var bh = (b >>> 16) & 0xffff;
+        var bl = b & 0xffff;
+        return ((al * bl) + (((ah * bl + al * bh) << 16) >>> 0)) | 0;
+    }
+
+    function sanitizeSeedNumber(val, fallback) {
+        var fb = (fallback !== undefined) ? (Math.floor(Math.abs(fallback)) >>> 0) : 48271;
+        if (fb === 0) fb = 48271;
+        if (val === undefined || val === null || val === "") return fb;
+        var s = trimStr(String(val));
+        if (/^-?\d+$/.test(s)) {
+            var n = parseInt(s, 10);
+            if (!isNaN(n) && isFinite(n)) {
+                var u = (Math.floor(Math.abs(n)) % 2147483647) >>> 0;
+                return u === 0 ? fb : u;
+            }
         }
-        for (var i = 0; i < comp.layers.length; i++) {
-            if (comp.layers[i] && comp.layers[i].name === nameOrIndex) {
-                return comp.layers[i];
-            }
+        var h = 2166136261 >>> 0;
+        for (var i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = imul32(h, 16777619) >>> 0;
         }
-        return null;
+        h = (h % 2147483647) >>> 0;
+        return h === 0 ? fb : h;
     }
 
-    function getTextProp(lyr) {
-        if (!lyr) return null;
-        try {
-            if (lyr.property) {
-                var p1 = lyr.property("Source Text");
-                if (p1 && typeof p1.setValue === "function") return p1;
-                var p2 = lyr.property("ADBE Text Properties");
-                if (p2) {
-                    var p3 = p2.property("ADBE Text Document") || p2.property("Source Text");
-                    if (p3 && typeof p3.setValue === "function") return p3;
-                }
-            }
-        } catch (e) {}
-        if (lyr.sourceText && typeof lyr.sourceText.setValue === "function") {
-            return lyr.sourceText;
+    function generateRandomSeedNumber(excludeSeed) {
+        var s = 48271;
+        for (var attempt = 0; attempt < 5; attempt++) {
+            var hi = Math.floor(Math.random() * 32767) & 0x7fff;
+            var lo = Math.floor(Math.random() * 65535) & 0xffff;
+            s = (((hi << 16) | lo) % 2147483646) + 1;
+            if (s !== excludeSeed) break;
         }
-        return null;
+        return s;
     }
 
-    function findLayerByName(comp, name) {
-        return getLayer(comp, name);
-    }
-
-    function addControl(fxGroup, matchName, name, defaultValue) {
-        if (!fxGroup) return null;
-        try {
-            var ctrl = fxGroup.addProperty(matchName);
-            if (!ctrl) return null;
-            ctrl.name = name;
-            var propIdx = 1;
-            var valProp = null;
-            try { valProp = ctrl.property(propIdx); } catch (e) {}
-            if (!valProp) {
-                try { valProp = ctrl.property("Slider") || ctrl.property("Checkbox") || ctrl.property("Color"); } catch (e2) {}
-            }
-            if (valProp && defaultValue !== undefined) {
-                valProp.setValue(defaultValue);
-            }
-            return ctrl;
-        } catch (err) {
-            return null;
+    function seededRandomUnit(seedNum, channelId, indexA, indexB) {
+        var h = sanitizeSeedNumber(seedNum, 48271);
+        h ^= imul32((channelId || 1) | 0, 0x9e3779b1);
+        h = imul32(h ^ (h >>> 16), 0x85ebca6b);
+        h ^= imul32(((indexA || 0) + 1) | 0, 0xc2b2ae35);
+        h = imul32(h ^ (h >>> 13), 0x27d4eb2f);
+        if (indexB !== undefined) {
+            h ^= imul32(((indexB || 0) + 1) | 0, 0x165667b1);
+            h = imul32(h ^ (h >>> 15), 0x85ebca6b);
         }
+        h = (h ^ (h >>> 16)) >>> 0;
+        return (h % 1000000) / 1000000;
     }
 
-    function safeSetExpression(prop, exprStr) {
-        if (!prop) return;
-        try {
-            if (prop.canSetExpression !== false) {
-                prop.expression = exprStr;
-            }
-        } catch (e) {}
+    function seededRandomSigned(seedNum, channelId, indexA, indexB) {
+        return seededRandomUnit(seedNum, channelId, indexA, indexB) * 2.0 - 1.0;
     }
 
-    function pickColor(currentRgb) {
-        try {
-            if (typeof $.colorPicker === "function") {
-                var r = Math.round(Math.max(0, Math.min(1, currentRgb[0])) * 255);
-                var g = Math.round(Math.max(0, Math.min(1, currentRgb[1])) * 255);
-                var b = Math.round(Math.max(0, Math.min(1, currentRgb[2])) * 255);
-                var hexInt = (r << 16) | (g << 8) | b;
-                var picked = $.colorPicker(hexInt);
-                if (picked !== -1 && picked !== undefined && !isNaN(picked)) {
-                    return [
-                        ((picked >> 16) & 255) / 255,
-                        ((picked >> 8) & 255) / 255,
-                        (picked & 255) / 255
-                    ];
-                }
-                return null;
-            }
-        } catch (e) {}
-        return currentRgb;
-    }
-
-    // -------------------------------------------------------------------------
-    // 2. Font Stacks & Platform Presets (from AE_message_bubble)
-    // -------------------------------------------------------------------------
-    var FONTS = [
-        {
-            name: "SF Pro (Apple / iOS)",
-            css: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif",
-            ae: "SFProText-Regular",
-            aeFallbacks: ["SFProText-Regular", "SFProDisplay-Regular", "HelveticaNeue", "SegoeUI", "ArialMT", "Arial"]
-        },
-        {
-            name: "Roboto (Google / Android)",
-            css: "Roboto, 'Google Sans', 'Segoe UI', Arial, sans-serif",
-            ae: "Roboto-Regular",
-            aeFallbacks: ["Roboto-Regular", "GoogleSans-Regular", "SegoeUI", "ArialMT", "Arial"]
-        },
-        {
-            name: "Segoe UI (Windows)",
-            css: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
-            ae: "SegoeUI",
-            aeFallbacks: ["SegoeUI", "Tahoma", "ArialMT", "Arial"]
-        },
-        {
-            name: "Helvetica Neue",
-            css: "'Helvetica Neue', Helvetica, Arial, sans-serif",
-            ae: "HelveticaNeue",
-            aeFallbacks: ["HelveticaNeue", "Helvetica", "ArialMT", "Arial"]
-        },
-        {
-            name: "Arial",
-            css: "Arial, Helvetica, sans-serif",
-            ae: "ArialMT",
-            aeFallbacks: ["ArialMT", "Arial"]
-        },
-        {
-            name: "Inter",
-            css: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-            ae: "Inter-Regular",
-            aeFallbacks: ["Inter-Regular", "Inter", "SegoeUI", "ArialMT", "Arial"]
-        },
-        {
-            name: "Open Sans",
-            css: "'Open Sans', 'Segoe UI', Roboto, sans-serif",
-            ae: "OpenSans-Regular",
-            aeFallbacks: ["OpenSans-Regular", "OpenSans", "SegoeUI", "ArialMT", "Arial"]
-        },
-        {
-            name: "System Default",
-            css: "system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-            ae: "ArialMT",
-            aeFallbacks: ["SegoeUI", "SFProText-Regular", "HelveticaNeue", "ArialMT", "Arial"]
-        },
-        {
-            name: "Noto Color Emoji (Google)",
-            css: "'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', Roboto, Arial, sans-serif",
-            ae: "NotoColorEmoji",
-            aeFallbacks: ["NotoColorEmoji", "NotoColorEmoji-Regular", "AppleColorEmoji", "SegoeUIEmoji", "Roboto-Regular", "SegoeUI", "ArialMT"]
-        }
+    // =========================================================================
+    // 3. PRESETS, FONTS & CONVERSATION DATA MANAGER
+    // =========================================================================
+    var GEOMETRY_OPTIONS = [
+        { id: "rounded",      label: "Rounded Corners" },
+        { id: "square",       label: "Square" },
+        { id: "electric",     label: "Electric" },
+        { id: "cloud",        label: "Cloud Shape (Thoughts)" },
+        { id: "explosion",    label: "Explosion / Shout" },
+        { id: "wobbly",       label: "Wobbly" },
+        { id: "bubble_lines", label: "Bubble Lines" },
+        { id: "blocky",       label: "Blocky" }
     ];
 
-    var FONT_NAMES = [];
-    for (var fni = 0; fni < FONTS.length; fni++) {
-        FONTS[fni].family = FONTS[fni].css;
-        FONTS[fni].aeCandidates = FONTS[fni].aeFallbacks;
-        FONT_NAMES.push(FONTS[fni].name);
-    }
+    var TAIL_STYLE_OPTIONS = [
+        { id: "curved_triangle", label: "Curved Triangle" },
+        { id: "triangle",        label: "Triangle Sharp" },
+        { id: "lightning",       label: "Lightning Shaped" },
+        { id: "clouds",          label: "Thinking Clouds" },
+        { id: "line",            label: "Line" },
+        { id: "none",            label: "None" }
+    ];
+
+    var STROKE_STYLE_OPTIONS = [
+        { id: "solid",    label: "Solid" },
+        { id: "variable", label: "Variable Thickness" },
+        { id: "dotted",   label: "Dotted (Whisper)" },
+        { id: "none",     label: "None" }
+    ];
+
+    var ANIM_STYLE_OPTIONS = [
+        { id: "clementine",    label: "Clementine (Stroke + Fade)" },
+        { id: "bloat",         label: "Bloat (Path Width Expand)" },
+        { id: "sparse_dotted", label: "Sparse Dotted to Solid" },
+        { id: "rovi",          label: "Rovi (Inner-Glow Fill)" },
+        { id: "none",          label: "None (Pop / Fade)" }
+    ];
+
+    var TEXT_WRAP_OPTIONS = ["pretty", "balance", "auto", "none"];
+    var TEXT_EFFECT_OPTIONS = ["none", "nod", "shake", "blink"];
+
+    var FONTS = [
+        { name: "SF Pro (Apple / iOS)",      family: "SFProText-Regular", aeCandidates: ["SFProText-Regular", "SFProDisplay-Regular", "HelveticaNeue", "ArialMT", "Arial"] },
+        { name: "Roboto (Google / Android)", family: "Roboto-Regular",    aeCandidates: ["Roboto-Regular", "GoogleSans-Regular", "SegoeUI", "ArialMT", "Arial"] },
+        { name: "Comic Sans / Chalkboard",   family: "ComicSansMS",       aeCandidates: ["ComicSansMS", "ChalkboardSE-Regular", "Chalkboard", "ArialMT", "Arial"] },
+        { name: "Segoe UI (Windows)",        family: "SegoeUI",           aeCandidates: ["SegoeUI", "Tahoma", "ArialMT", "Arial"] },
+        { name: "Helvetica Neue",            family: "HelveticaNeue",     aeCandidates: ["HelveticaNeue", "Helvetica", "ArialMT", "Arial"] },
+        { name: "Inter",                     family: "Inter-Regular",     aeCandidates: ["Inter-Regular", "Inter", "SegoeUI", "ArialMT", "Arial"] },
+        { name: "Open Sans",                 family: "OpenSans-Regular",  aeCandidates: ["OpenSans-Regular", "OpenSans", "SegoeUI", "ArialMT", "Arial"] },
+        { name: "System Default",            family: "ArialMT",           aeCandidates: ["ArialMT", "Arial", "HelveticaNeue", "SegoeUI"] }
+    ];
 
     var EMOJI_FONTS = [
-        {
-            name: "Noto Color Emoji (Google)",
-            family: "'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif",
-            aeCandidates: ["NotoColorEmoji", "NotoColorEmoji-Regular", "SegoeUIEmoji", "AppleColorEmoji"]
-        },
-        {
-            name: "Apple Color Emoji (Apple)",
-            family: "'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif",
-            aeCandidates: ["AppleColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"]
-        },
-        {
-            name: "WhatsApp (Apple/Custom)",
-            family: "'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif",
-            aeCandidates: ["AppleColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"]
-        },
-        {
-            name: "Twemoji Mozilla (Twitter)",
-            family: "'Twemoji Mozilla', 'Twitter Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif",
-            aeCandidates: ["TwemojiMozilla", "TwitterColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"]
-        },
-        {
-            name: "Segoe UI Emoji (Windows)",
-            family: "'Segoe UI Emoji', 'Noto Color Emoji', 'Apple Color Emoji', sans-serif",
-            aeCandidates: ["SegoeUIEmoji", "NotoColorEmoji", "AppleColorEmoji"]
-        }
+        { name: "Auto (Preset Default)",       family: "NotoColorEmoji",    aeCandidates: ["NotoColorEmoji", "AppleColorEmoji", "SegoeUIEmoji"] },
+        { name: "Noto Color Emoji (Google)",   family: "NotoColorEmoji",    aeCandidates: ["NotoColorEmoji", "NotoColorEmoji-Regular", "SegoeUIEmoji", "AppleColorEmoji"] },
+        { name: "Apple Color Emoji (Apple)",   family: "AppleColorEmoji",   aeCandidates: ["AppleColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"] },
+        { name: "Segoe UI Emoji (Windows)",    family: "SegoeUIEmoji",      aeCandidates: ["SegoeUIEmoji", "NotoColorEmoji", "AppleColorEmoji"] },
+        { name: "Twemoji Mozilla (Twitter)",   family: "TwemojiMozilla",    aeCandidates: ["TwemojiMozilla", "TwitterColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"] }
     ];
 
-    var EMOJI_FONT_NAMES = [];
-    for (var efni = 0; efni < EMOJI_FONTS.length; efni++) {
-        EMOJI_FONT_NAMES.push(EMOJI_FONTS[efni].name);
-    }
-
-    var TEXT_WRAP_MODES = ["pretty", "balance", "auto", "none"];
-
-    var DEFAULT_PLATFORMS = {
-        "Android RCS": {
-            label: "Android RCS style",
-            radius: 18,
-            bubbleGap: 18,
-            tailType: "modern",
-            font: "Roboto (Google / Android)",
-            fontIndex: 1,
-            fontFamily: "Roboto, 'Google Sans', 'Segoe UI', Arial, sans-serif",
-            aeFontCandidates: ["Roboto-Regular", "GoogleSans-Regular", "SegoeUI", "ArialMT", "Arial"],
-            emojiFont: "Noto Color Emoji (Google)",
-            emojiFontFamily: "'Noto Color Emoji', 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif",
-            emojiAeCandidates: ["NotoColorEmoji", "NotoColorEmoji-Regular", "SegoeUIEmoji", "AppleColorEmoji"],
-            statusStyle: "rcs",
-            light: {
-                screenBg: "#FFFFFF",
-                sent:     { bubble: "#0b57d0", text: "#ffffff", time: "#c4d7f8", check: "" },
-                received: { bubble: "#f1f3f4", text: "#1f1f1f", time: "#70757a", check: "" }
-            },
-            dark: {
-                screenBg: "#131314",
-                sent:     { bubble: "#a8c7fa", text: "#041e49", time: "#29436c", check: "" },
-                received: { bubble: "#303134", text: "#e3e3e3", time: "#9aa0a6", check: "" }
-            }
+    var DEFAULT_PRESETS = {
+        "Classic Comic Chat": {
+            label: "Classic Comic Speech",
+            theme: "light",
+            geometry: "rounded",
+            padX: 26, padY: 18, cornerRadius: 22,
+            wobblyWaves: 0, wobblyDepth: 0,
+            tailStyle: "curved_triangle", tailLength: 36, tailStartWidth: 2.4, tailAngle: 12, tailCurve: 45,
+            strokeStyle: "solid", strokeWidth: 4, strokeMinWidth: 2, strokeMaxWidth: 7, dotGap: 12,
+            animStyle: "clementine",
+            font: "SF Pro (Apple / iOS)", bubbleGap: 22,
+            screenBg: "#F8FAFC",
+            sentFill: "#FFE066", sentStroke: "#111827", sentText: "#111827", sentTime: "#4B5563",
+            receivedFill: "#FFFFFF", receivedStroke: "#111827", receivedText: "#111827", receivedTime: "#6B7280",
+            reactionFill: "#FFFFFF", reactionStroke: "#111827"
         },
-        "iOS Message": {
-            label: "iOS message style",
-            radius: 18,
-            bubbleGap: 18,
-            tailType: "ios",
-            font: "SF Pro (Apple / iOS)",
-            fontIndex: 0,
-            fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif",
-            aeFontCandidates: ["SFProText-Regular", "SFProDisplay-Regular", "HelveticaNeue", "SegoeUI", "ArialMT", "Arial"],
-            emojiFont: "Apple Color Emoji (Apple)",
-            emojiFontFamily: "'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif",
-            emojiAeCandidates: ["AppleColorEmoji", "NotoColorEmoji", "NotoColorEmoji-Regular", "SegoeUIEmoji"],
-            statusStyle: "standard",
-            light: {
-                screenBg: "#FFFFFF",
-                sent:     { bubble: "#007aff", text: "#ffffff", time: "#cce4ff", check: "" },
-                received: { bubble: "#e9e9eb", text: "#000000", time: "#8e8e93", check: "" }
-            },
-            dark: {
-                screenBg: "#000000",
-                sent:     { bubble: "#0b84fe", text: "#ffffff", time: "#cce4ff", check: "" },
-                received: { bubble: "#26252a", text: "#ffffff", time: "#8e8e93", check: "" }
-            }
+        "Manga Shout & Thought": {
+            label: "Manga Ink & Action",
+            theme: "light",
+            geometry: "electric",
+            padX: 30, padY: 20, cornerRadius: 6,
+            wobblyWaves: 0, wobblyDepth: 0,
+            tailStyle: "triangle", tailLength: 42, tailStartWidth: 2.6, tailAngle: -8, tailCurve: 30,
+            strokeStyle: "variable", strokeWidth: 5, strokeMinWidth: 2, strokeMaxWidth: 8, dotGap: 12,
+            animStyle: "rovi",
+            font: "Roboto (Google / Android)", bubbleGap: 26,
+            screenBg: "#FFFDF5",
+            sentFill: "#FFEDD5", sentStroke: "#0F172A", sentText: "#0F172A", sentTime: "#7C2D12",
+            receivedFill: "#FFFFFF", receivedStroke: "#0F172A", receivedText: "#0F172A", receivedTime: "#475569",
+            reactionFill: "#FEF08A", reactionStroke: "#0F172A"
         },
-        "WhatsApp": {
-            label: "WhatsApp style",
-            radius: 8,
-            bubbleGap: 14,
-            tailType: "classic",
-            font: "Helvetica Neue",
-            fontIndex: 3,
-            fontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif",
-            aeFontCandidates: ["HelveticaNeue", "Helvetica", "SegoeUI", "ArialMT", "Arial"],
-            emojiFont: "Apple Color Emoji (Apple)",
-            emojiFontFamily: "'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif",
-            emojiAeCandidates: ["AppleColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"],
-            statusStyle: "standard",
-            light: {
-                screenBg: "#EFEAE2",
-                sent:     { bubble: "#d9fdd3", text: "#111b21", time: "#667781", check: "#53bdeb" },
-                received: { bubble: "#ffffff", text: "#111b21", time: "#667781", check: "" }
-            },
-            dark: {
-                screenBg: "#0B141A",
-                sent:     { bubble: "#005c4b", text: "#e9edef", time: "#8696a0", check: "#53bdeb" },
-                received: { bubble: "#202c33", text: "#e9edef", time: "#8696a0", check: "" }
-            }
+        "Hand-Drawn Wobbly": {
+            label: "Hand-Drawn Sketch",
+            theme: "light",
+            geometry: "wobbly",
+            padX: 28, padY: 18, cornerRadius: 20,
+            wobblyWaves: 8, wobblyDepth: 18,
+            tailStyle: "curved_triangle", tailLength: 34, tailStartWidth: 2.2, tailAngle: 10, tailCurve: 40,
+            strokeStyle: "solid", strokeWidth: 3.5, strokeMinWidth: 2, strokeMaxWidth: 6, dotGap: 12,
+            animStyle: "clementine",
+            font: "Open Sans", bubbleGap: 24,
+            screenBg: "#FEF9EF",
+            sentFill: "#BAE6FD", sentStroke: "#1E293B", sentText: "#0F172A", sentTime: "#334155",
+            receivedFill: "#FFFFFF", receivedStroke: "#1E293B", receivedText: "#0F172A", receivedTime: "#64748B",
+            reactionFill: "#FFFBEB", reactionStroke: "#1E293B"
         },
-        "Instagram": {
-            label: "Instagram style",
-            radius: 20,
-            bubbleGap: 18,
-            tailType: "none",
-            font: "SF Pro (Apple / iOS)",
-            fontIndex: 0,
-            fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Instagram Sans', 'Helvetica Neue', Arial, sans-serif",
-            aeFontCandidates: ["SFProText-Regular", "HelveticaNeue", "SegoeUI", "ArialMT", "Arial"],
-            emojiFont: "Apple Color Emoji (Apple)",
-            emojiFontFamily: "'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif",
-            emojiAeCandidates: ["AppleColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"],
-            statusStyle: "standard",
-            light: {
-                screenBg: "#FFFFFF",
-                sent:     { bubble: "#3797f0", text: "#ffffff", time: "#d4ebff", check: "" },
-                received: { bubble: "#efefef", text: "#262626", time: "#8e8e8e", check: "" }
-            },
-            dark: {
-                screenBg: "#121212",
-                sent:     { bubble: "#3797f0", text: "#ffffff", time: "#d4ebff", check: "" },
-                received: { bubble: "#262626", text: "#f5f5f5", time: "#a8a8a8", check: "" }
-            }
+        "Neon Cyber Comic": {
+            label: "Neon Dark Mode",
+            theme: "dark",
+            geometry: "electric",
+            padX: 28, padY: 18, cornerRadius: 4,
+            wobblyWaves: 0, wobblyDepth: 0,
+            tailStyle: "lightning", tailLength: 40, tailStartWidth: 2.2, tailAngle: 14, tailCurve: 35,
+            strokeStyle: "solid", strokeWidth: 3.5, strokeMinWidth: 2, strokeMaxWidth: 7, dotGap: 12,
+            animStyle: "rovi",
+            font: "Inter", bubbleGap: 24,
+            screenBg: "#0B0F19",
+            sentFill: "#1E1B4B", sentStroke: "#38BDF8", sentText: "#F8FAFC", sentTime: "#7DD3FC",
+            receivedFill: "#111827", receivedStroke: "#F472B6", receivedText: "#F8FAFC", receivedTime: "#F9A8D4",
+            reactionFill: "#1E293B", reactionStroke: "#38BDF8"
         },
-        "Facebook Messenger": {
-            label: "Messenger style",
-            radius: 18,
-            bubbleGap: 14,
-            tailType: "none",
-            font: "Segoe UI (Windows)",
-            fontIndex: 2,
-            fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, Arial, sans-serif",
-            aeFontCandidates: ["SegoeUI", "Tahoma", "ArialMT", "Arial"],
-            emojiFont: "Segoe UI Emoji (Windows)",
-            emojiFontFamily: "'Segoe UI Emoji', 'Noto Color Emoji', 'Apple Color Emoji', sans-serif",
-            emojiAeCandidates: ["SegoeUIEmoji", "NotoColorEmoji", "AppleColorEmoji"],
-            statusStyle: "standard",
-            light: {
-                screenBg: "#FFFFFF",
-                sent:     { bubble: "#0084ff", text: "#ffffff", time: "#cce6ff", check: "#0084ff" },
-                received: { bubble: "#e4e6eb", text: "#050505", time: "#65676b", check: "" }
-            },
-            dark: {
-                screenBg: "#18191A",
-                sent:     { bubble: "#0084ff", text: "#ffffff", time: "#cce6ff", check: "#0084ff" },
-                received: { bubble: "#303030", text: "#e4e6eb", time: "#b0b3b8", check: "" }
-            }
+        "Whisper & Ink": {
+            label: "Midnight Whisper",
+            theme: "dark",
+            geometry: "rounded",
+            padX: 24, padY: 16, cornerRadius: 22,
+            wobblyWaves: 6, wobblyDepth: 10,
+            tailStyle: "clouds", tailLength: 36, tailStartWidth: 2.0, tailAngle: 12, tailCurve: 40,
+            strokeStyle: "dotted", strokeWidth: 3.5, strokeMinWidth: 2, strokeMaxWidth: 6, dotGap: 12,
+            animStyle: "sparse_dotted",
+            font: "Roboto (Google / Android)", bubbleGap: 24,
+            screenBg: "#0F172A",
+            sentFill: "#1E293B", sentStroke: "#94A3B8", sentText: "#F1F5F9", sentTime: "#94A3B8",
+            receivedFill: "#172554", receivedStroke: "#60A5FA", receivedText: "#EFF6FF", receivedTime: "#93C5FD",
+            reactionFill: "#1E293B", reactionStroke: "#94A3B8"
         },
-        "Telegram": {
-            label: "Telegram style",
-            radius: 14,
-            bubbleGap: 14,
-            tailType: "classic",
-            font: "Open Sans",
-            fontIndex: 6,
-            fontFamily: "'Open Sans', 'Segoe UI', Roboto, Arial, sans-serif",
-            aeFontCandidates: ["OpenSans-Regular", "OpenSans", "SegoeUI", "ArialMT", "Arial"],
-            emojiFont: "Apple Color Emoji (Apple)",
-            emojiFontFamily: "'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif",
-            emojiAeCandidates: ["AppleColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"],
-            statusStyle: "standard",
-            light: {
-                screenBg: "#DCE6D5",
-                sent:     { bubble: "#effdde", text: "#000000", time: "#4fae4e", check: "#4fae4e" },
-                received: { bubble: "#ffffff", text: "#000000", time: "#a0acb6", check: "" }
-            },
-            dark: {
-                screenBg: "#0E1621",
-                sent:     { bubble: "#2b5278", text: "#ffffff", time: "#9ec2e6", check: "#6ab2f2" },
-                received: { bubble: "#182533", text: "#ffffff", time: "#708499", check: "" }
-            }
-        },
-        "Discord": {
-            label: "Discord style",
-            radius: 12,
-            bubbleGap: 18,
-            tailType: "none",
-            font: "Inter",
-            fontIndex: 5,
-            fontFamily: "Inter, 'gg sans', 'Segoe UI', Arial, sans-serif",
-            aeFontCandidates: ["Inter-Regular", "Inter", "SegoeUI", "ArialMT", "Arial"],
-            emojiFont: "Twemoji Mozilla (Twitter)",
-            emojiFontFamily: "'Twemoji Mozilla', 'Twitter Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif",
-            emojiAeCandidates: ["TwemojiMozilla", "TwitterColorEmoji", "NotoColorEmoji", "SegoeUIEmoji"],
-            statusStyle: "standard",
-            light: {
-                screenBg: "#FFFFFF",
-                sent:     { bubble: "#5865f2", text: "#ffffff", time: "#d4d8fc", check: "" },
-                received: { bubble: "#e3e5e8", text: "#2e3338", time: "#747f8d", check: "" }
-            },
-            dark: {
-                screenBg: "#313338",
-                sent:     { bubble: "#5865f2", text: "#ffffff", time: "#d4d8fc", check: "" },
-                received: { bubble: "#2b2d31", text: "#dbdee1", time: "#949ba4", check: "" }
-            }
-        },
-        "Custom": {
-            label: "Custom Preset",
-            radius: 18,
-            bubbleGap: 18,
-            tailType: "modern",
-            font: "System Default",
-            fontIndex: 7,
-            fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-            aeFontCandidates: ["SegoeUI", "ArialMT", "Arial", "HelveticaNeue"],
-            emojiFont: "Noto Color Emoji (Google)",
-            emojiFontFamily: "'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif",
-            emojiAeCandidates: ["NotoColorEmoji", "AppleColorEmoji", "SegoeUIEmoji"],
-            statusStyle: "standard",
-            light: {
-                screenBg: "#FFFFFF",
-                sent:     { bubble: "#007aff", text: "#ffffff", time: "#cce4ff", check: "" },
-                received: { bubble: "#e9e9eb", text: "#000000", time: "#8e8e93", check: "" }
-            },
-            dark: {
-                screenBg: "#121212",
-                sent:     { bubble: "#0b84fe", text: "#ffffff", time: "#cce4ff", check: "" },
-                received: { bubble: "#26252a", text: "#ffffff", time: "#8e8e93", check: "" }
-            }
+        "Bubble Lines Pop": {
+            label: "Stepped Bubble Lines",
+            theme: "light",
+            geometry: "bubble_lines",
+            padX: 22, padY: 14, cornerRadius: 16,
+            wobblyWaves: 0, wobblyDepth: 0,
+            tailStyle: "triangle", tailLength: 32, tailStartWidth: 2.2, tailAngle: 10, tailCurve: 40,
+            strokeStyle: "solid", strokeWidth: 3.5, strokeMinWidth: 2, strokeMaxWidth: 6, dotGap: 12,
+            animStyle: "bloat",
+            font: "SF Pro (Apple / iOS)", bubbleGap: 22,
+            screenBg: "#FFFFFF",
+            sentFill: "#DCFCE7", sentStroke: "#14532D", sentText: "#14532D", sentTime: "#166534",
+            receivedFill: "#F3F4F6", receivedStroke: "#1F2937", receivedText: "#111827", receivedTime: "#6B7280",
+            reactionFill: "#FFFFFF", reactionStroke: "#14532D"
         }
     };
 
-    function cloneObject(obj) {
-        return JSONPolyfill.parse(JSONPolyfill.stringify(obj));
-    }
-
-    var PLATFORMS = cloneObject(DEFAULT_PLATFORMS);
-    var platformKeys = [];
-    function updatePlatformKeys() {
-        platformKeys = [];
-        for (var k in PLATFORMS) {
-            if (PLATFORMS.hasOwnProperty(k)) {
-                platformKeys.push(k);
-            }
+    var PRESETS = cloneObject(DEFAULT_PRESETS);
+    var presetKeys = [];
+    function updatePresetKeys() {
+        presetKeys = [];
+        for (var k in PRESETS) {
+            if (PRESETS.hasOwnProperty(k)) presetKeys.push(k);
         }
     }
-    updatePlatformKeys();
-    // =========================================================================
-    // 2B. PRESETS FILE LOADER & CONVERSATION FOLDER MANAGER
-    // =========================================================================
+    updatePresetKeys();
+
     function makeFallbackFolder(pathStr) {
         return {
             fsName: pathStr || ".",
@@ -574,3418 +446,2898 @@
     function getScriptBaseFolder() {
         try {
             if (typeof File !== "undefined" && typeof $ !== "undefined" && $.fileName) {
-                var scriptFile = new File($.fileName);
-                if (scriptFile && scriptFile.parent && scriptFile.parent.exists) {
-                    return scriptFile.parent;
-                }
+                var sf = new File($.fileName);
+                if (sf && sf.parent && sf.parent.exists) return sf.parent;
             }
         } catch (e) {}
         try {
-            if (typeof Folder !== "undefined" && Folder.myDocuments) {
-                return Folder.myDocuments;
-            }
+            if (typeof Folder !== "undefined" && Folder.myDocuments) return Folder.myDocuments;
         } catch (e2) {}
         return makeFallbackFolder(".");
     }
 
-    function getPresetsFolder() {
-        var base = getScriptBaseFolder();
-        var targetPath = (base && base.fsName ? base.fsName : ".") + "/message bubble presets";
-        try {
-            if (typeof Folder !== "undefined") {
-                var presetFolder = new Folder(targetPath);
-                if (!presetFolder.exists) {
-                    try { presetFolder.create(); } catch (e) {}
-                }
-                return presetFolder;
-            }
-        } catch (e2) {}
-        return makeFallbackFolder(targetPath);
-    }
-
-    function getPresetsFile() {
-        var folder = getPresetsFolder();
-        return new File(folder.fsName + "/presets.json");
-    }
-
-    function ensurePresetsFile() {
-        try {
-            var f = getPresetsFile();
-            if (!f.exists) {
-                f.encoding = "UTF-8";
-                if (f.open("w")) {
-                    f.write(JSONPolyfill.stringify(DEFAULT_PLATFORMS, null, 2));
-                    f.close();
-                }
-            }
-        } catch (e) {}
-    }
-
     function loadPresetsFromFile() {
         try {
-            ensurePresetsFile();
-            var f = getPresetsFile();
-            if (f.exists) {
-                f.encoding = "UTF-8";
-                if (f.open("r")) {
-                    var content = f.read();
-                    f.close();
-                    if (content && content.length > 2) {
-                        var parsed = JSONPolyfill.parse(content);
+            var base = getScriptBaseFolder();
+            var pFolderPath = (base && base.fsName ? base.fsName : ".") + "/message bubble presets";
+            if (typeof Folder !== "undefined") {
+                var pf = new Folder(pFolderPath);
+                if (!pf.exists) { try { pf.create(); } catch (e) {} }
+            }
+            if (typeof File !== "undefined") {
+                var f = new File(pFolderPath + "/presets.json");
+                if (f.exists) {
+                    f.encoding = "UTF-8";
+                    if (f.open("r")) {
+                        var raw = f.read();
+                        f.close();
+                        var parsed = JSONSafe.parse(raw);
                         if (parsed && typeof parsed === "object") {
-                            var prMap = (parsed && parsed.presets) ? parsed.presets : parsed;
+                            var prMap = parsed.presets ? parsed.presets : parsed;
                             for (var k in prMap) {
                                 if (prMap.hasOwnProperty(k) && k !== "$schema" && k !== "description" && k !== "version") {
-                                    PLATFORMS[k] = prMap[k];
+                                    PRESETS[k] = prMap[k];
                                 }
                             }
-                            updatePlatformKeys();
+                            updatePresetKeys();
                             return true;
                         }
                     }
                 }
             }
-        } catch (e) {}
+        } catch (eLoad) {}
         return false;
     }
     loadPresetsFromFile();
 
-    // Default Built-in Conversations (written to /conversation/ if missing, and used as fallback)
+    // Built-in fallback conversations (matching /conversation/*.json)
     var DEFAULT_CONVERSATIONS = {
+        "comic_hero_banter.json": {
+            "version": "2.0",
+            "header": {
+                "title": "Hero Banter & Rooftop Rescue (Comic Showcase)",
+                "contactName": "Captain Volt",
+                "preset": "Manga Shout & Thought",
+                "theme": "light",
+                "initialTimestamp": "16:40",
+                "timeFormat": "24h",
+                "showTimestamps": true,
+                "realDelayBetweenBubbles": 1.0,
+                "fakeDelayBetweenBubbles": "+00:01",
+                "showReactions": true,
+                "reactionDelay": 0.45,
+                "seed": 77421,
+                "typography": { "fontFamily": "Roboto (Google / Android)", "emojiFont": "Auto (Preset Default)", "textWrap": "pretty", "maxBubbleWidth": 320, "textSize": 20, "leadingPercent": 110, "bubbleGap": 26 },
+                "balloon": { "geometry": "rounded", "padX": 26, "padY": 18, "cornerRadius": 22, "tailStyle": "curved_triangle", "tailLength": 38, "tailStartWidth": 2.4, "tailAngle": 10, "tailCurve": 45 },
+                "appearance": {
+                    "fillEnabled": true, "fillOpacity": 100, "strokeStyle": "variable", "strokeWidth": 4.5, "strokeMinWidth": 2, "strokeMaxWidth": 7.5,
+                    "colors": { "sentFill": "#FFE066", "sentStroke": "#0F172A", "sentText": "#0F172A", "sentTime": "#78350F", "receivedFill": "#FFFFFF", "receivedStroke": "#0F172A", "receivedText": "#0F172A", "receivedTime": "#475569", "reactionFill": "#FEF08A", "reactionStroke": "#0F172A" }
+                },
+                "screen": { "visible": true, "opacity": 100, "width": 460, "height": 820, "innerPadding": 24, "backgroundColor": "#FFFDF5", "cornerRadius": 36, "autoScroll": true, "clipOverflow": true, "useScreenAsMask": true, "scrollDurationFrames": 8 },
+                "animation": { "animStyle": "clementine", "enableIn": true, "inTime": 0.45, "enableOut": false, "outTime": 0.45, "readTime": 2.0, "linkReadTime": true, "secPer25": 1.2, "textAnimationEffect": "none" }
+            },
+            "messages": [
+                { "id": "hero_01", "type": "received", "text": "Uh oh... Doctor Static just shorted out the downtown grid! ⚡", "realDelay": 0.3, "balloon": { "geometry": "electric", "tailStyle": "lightning", "fillColor": "#E0F2FE" }, "reactions": [{ "emoji": "😱", "count": 1, "delay": 0.4 }] },
+                { "id": "hero_02", "type": "sent", "text": "WATCH OUT ABOVE!! Incoming mega-drone!! 💥", "realDelay": 1.1, "timestamp": "+00:01", "textEffect": "shake", "balloon": { "geometry": "explosion", "tailStyle": "triangle", "spikeCount": 16, "spikeDepth": 70, "fillColor": "#FCA5A5", "animStyle": "rovi" }, "reactions": [{ "emoji": "💥", "count": 2, "delay": 0.45 }, { "emoji": "🔥", "count": 1, "delay": 0.65 }] },
+                { "id": "hero_03", "type": "received", "text": "Wait... did I remember to turn off the toaster before flying out? 🤔", "realDelay": 1.4, "timestamp": "+00:01", "balloon": { "geometry": "cloud", "tailStyle": "clouds", "cloudPuffs": 12, "cloudDepth": 42, "fillColor": "#F8FAFC" }, "reactions": [{ "emoji": "😂", "count": 3, "delay": 0.5 }] },
+                { "id": "hero_04", "type": "sent", "text": "Focus, Volt! Left flank is wide open — hit the relay switch!", "realDelay": 1.2, "timestamp": "+00:01", "balloon": { "geometry": "rounded", "tailStyle": "curved_triangle" } },
+                { "id": "hero_05", "type": "received", "text": "ZAP! Grid's back online and the drone is toast! ⚡😎", "realDelay": 1.5, "timestamp": "+00:02", "textEffect": "nod", "balloon": { "geometry": "electric", "tailStyle": "lightning", "fillColor": "#DCFCE7" }, "reactions": [{ "emoji": "⚡", "count": 2, "delay": 0.35 }, { "emoji": "🎉", "count": 1, "delay": 0.55 }] },
+                { "id": "hero_06", "type": "sent", "text": "BOOM! Cleanest save all week. Tacos on me tonight! 🌮🙌", "realDelay": 1.1, "timestamp": "+00:01", "balloon": { "geometry": "bubble_lines", "tailStyle": "curved_triangle" }, "reactions": [{ "emoji": "❤️", "count": 1, "delay": 0.4 }, { "emoji": "🌮", "count": 2, "delay": 0.6 }] }
+            ]
+        },
+        "comic_midnight_mission.json": {
+            "version": "2.0",
+            "header": {
+                "title": "Midnight Studio Whisper (Dark Comic Demo)",
+                "contactName": "Nora Vance",
+                "preset": "Whisper & Ink",
+                "theme": "dark",
+                "initialTimestamp": "23:54",
+                "timeFormat": "24h",
+                "showTimestamps": true,
+                "realDelayBetweenBubbles": 1.0,
+                "fakeDelayBetweenBubbles": "+00:01",
+                "showReactions": true,
+                "reactionDelay": 0.45,
+                "seed": 91034,
+                "typography": { "fontFamily": "Inter", "emojiFont": "Auto (Preset Default)", "textWrap": "pretty", "maxBubbleWidth": 320, "textSize": 20, "leadingPercent": 110, "bubbleGap": 24 },
+                "balloon": { "geometry": "wobbly", "padX": 24, "padY": 16, "cornerRadius": 20, "wobblyWaves": 8, "wobblyDepth": 14, "tailStyle": "curved_triangle", "tailLength": 36, "tailStartWidth": 2.2, "tailAngle": 10, "tailCurve": 40 },
+                "appearance": {
+                    "fillEnabled": true, "fillOpacity": 100, "strokeStyle": "solid", "strokeWidth": 3.5,
+                    "colors": { "sentFill": "#1E1B4B", "sentStroke": "#38BDF8", "sentText": "#F8FAFC", "sentTime": "#7DD3FC", "receivedFill": "#111827", "receivedStroke": "#F472B6", "receivedText": "#F8FAFC", "receivedTime": "#F9A8D4", "reactionFill": "#1E293B", "reactionStroke": "#38BDF8" }
+                },
+                "screen": { "visible": true, "opacity": 100, "width": 460, "height": 820, "innerPadding": 24, "backgroundColor": "#0B0F19", "cornerRadius": 36, "autoScroll": true, "clipOverflow": true, "useScreenAsMask": true, "scrollDurationFrames": 8 },
+                "animation": { "animStyle": "sparse_dotted", "enableIn": true, "inTime": 0.45, "enableOut": false, "outTime": 0.45, "readTime": 2.0, "linkReadTime": true, "secPer25": 1.2, "textAnimationEffect": "none" }
+            },
+            "messages": [
+                { "id": "mid_01", "type": "received", "text": "psst... are the render nodes still awake? 🤫", "realDelay": 0.3, "balloon": { "geometry": "rounded", "strokeStyle": "dotted", "tailStyle": "clouds" }, "reactions": [{ "emoji": "👀", "count": 1, "delay": 0.4 }] },
+                { "id": "mid_02", "type": "sent", "text": "All 4 GPUs humming quietly at 62°C. Last shot finishes in 90 seconds!", "realDelay": 1.2, "timestamp": "+00:01", "balloon": { "geometry": "blocky", "tailStyle": "curved_triangle", "animStyle": "bloat" }, "reactions": [{ "emoji": "🚀", "count": 2, "delay": 0.45 }] },
+                { "id": "mid_03", "type": "received", "text": "Wait... did we actually pull off a zero-bug midnight launch?!", "realDelay": 1.5, "timestamp": "+00:02", "textEffect": "shake", "balloon": { "geometry": "electric", "tailStyle": "lightning", "animStyle": "rovi" }, "reactions": [{ "emoji": "🤞", "count": 1, "delay": 0.35 }, { "emoji": "☕", "count": 2, "delay": 0.55 }] },
+                { "id": "mid_04", "type": "sent", "text": "100% green across every comp. Uploading the master reel now! ✨", "realDelay": 1.1, "timestamp": "+00:01", "textEffect": "nod", "reactions": [{ "emoji": "🔥", "count": 3, "delay": 0.4 }] },
+                { "id": "mid_05", "type": "received", "text": "Legend. Get some sleep — espresso is on me tomorrow morning! ☕🌙", "realDelay": 1.3, "timestamp": "+00:02", "reactions": [{ "emoji": "❤️", "count": 1, "delay": 0.4 }] }
+            ]
+        },
         "rcs_home_invitation.json": {
-                "schemaVersion": "1.0",
-                "header": {
-                        "conversationTitle": "Home Check-in & Dinner (Android RCS Demo)",
-                        "platform": "Android RCS",
-                        "theme": "light",
-                        "font": "Roboto (Google / Android)",
-                        "emojiFont": "Auto (Preset Default)",
-                        "useTimestamps": true,
-                        "initialTimestamp": "14:20",
-                        "timeFormat": "24h",
-                        "realDelayBetweenBubbles": 1.0,
-                        "fakeDelayBetweenBubbles": "+00:01",
-                        "bubbleWidth": 0,
-                        "maxBubbleWidth": 320,
-                        "textWrapping": true,
-                        "textSize": 20,
-                        "innerPadding": 18,
-                        "lineSpacing": 100,
-                        "bubbleGap": 18,
-                        "showTail": true,
-                        "groupConsecutive": true,
-                        "showStatus": true,
-                        "sentToDeliveredDelay": 0.6,
-                        "deliveredToReadDelay": 1.2,
-                        "entranceAnimation": true,
-                        "growDuration": 10,
-                        "typewriterSpeed": 0,
-                        "screenVisible": true,
-                        "screenOpacity": 100,
-                        "screenWidth": 460,
-                        "screenHeight": 820,
-                        "screenInnerPadding": 24,
-                        "screenCornerRadius": 36,
-                        "screenBackgroundColor": "#FFFFFF",
-                        "autoScroll": true,
-                        "clipToScreen": true,
-                        "scrollSmoothnessFrames": 8
+            "version": "2.0",
+            "header": {
+                "title": "Home Check-in & Dinner (Comic Chat Demo)",
+                "contactName": "Maya Lin",
+                "preset": "Classic Comic Chat",
+                "theme": "light",
+                "initialTimestamp": "14:20",
+                "timeFormat": "24h",
+                "showTimestamps": true,
+                "realDelayBetweenBubbles": 1.0,
+                "fakeDelayBetweenBubbles": "+00:01",
+                "showReactions": true,
+                "reactionDelay": 0.45,
+                "seed": 48271,
+                "typography": { "fontFamily": "Roboto (Google / Android)", "emojiFont": "Auto (Preset Default)", "textWrap": "pretty", "maxBubbleWidth": 320, "textSize": 20, "leadingPercent": 110, "bubbleGap": 22 },
+                "balloon": { "geometry": "rounded", "padX": 26, "padY": 18, "cornerRadius": 22, "tailStyle": "curved_triangle", "tailLength": 36, "tailStartWidth": 2.4, "tailAngle": 12, "tailCurve": 45 },
+                "appearance": {
+                    "fillEnabled": true, "fillOpacity": 100, "strokeStyle": "solid", "strokeWidth": 4,
+                    "colors": { "sentFill": "#FFE066", "sentStroke": "#111827", "sentText": "#111827", "sentTime": "#4B5563", "receivedFill": "#FFFFFF", "receivedStroke": "#111827", "receivedText": "#111827", "receivedTime": "#6B7280", "reactionFill": "#FFFFFF", "reactionStroke": "#111827" }
                 },
-                "messages": [
-                        {
-                                "id": "rcs_01",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Just wrapped up the edit at the studio! Heading back now 🎬✨",
-                                "realDelay": 0.2
-                        },
-                        {
-                                "id": "rcs_02",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Hey, are you at home?",
-                                "realDelay": 2.0,
-                                "timestamp": "+00:02"
-                        },
-                        {
-                                "id": "rcs_03",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Just unlocked the front door! Why, what's up? 🔑🏠",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "rcs_04",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Look outside on the porch, I dropped off iced lattes and croissants ☕🥐",
-                                "realDelay": 1.8,
-                                "timestamp": "14:26"
-                        },
-                        {
-                                "id": "rcs_05",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "NO WAY!! You are an absolute lifesaver 😭🙌",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:01",
-                                "textAnimation": {
-                                        "nod": true,
-                                        "shake": false,
-                                        "blink": false
-                                }
-                        },
-                        {
-                                "id": "rcs_06",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Haha enjoy! Did you finish rendering the motion graphics reel?",
-                                "realDelay": 1.5,
-                                "timestamp": "+00:02"
-                        },
-                        {
-                                "id": "rcs_07",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Yep! Exporting the final ProRes master right now. Want to preview it tonight? 🚀",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "rcs_08",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "100%! Come by around 7pm and we'll order pizza 🍕🔥",
-                                "realDelay": 1.5,
-                                "timestamp": "+00:04"
-                        },
-                        {
-                                "id": "rcs_09",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Deal! Should we get deep dish or classic thin crust? 🍕",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "rcs_10",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Deep dish with extra garlic butter dip for sure 🤤✨",
-                                "realDelay": 1.4,
-                                "timestamp": "+00:02"
-                        },
-                        {
-                                "id": "rcs_11",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Placing the order now so it arrives right when you get here 🛵💨",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "rcs_12",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Grabbing my laptop and heading over, thanks again! 🏃‍♂️💻",
-                                "realDelay": 1.5,
-                                "timestamp": "+00:03"
-                        },
-                        {
-                                "id": "rcs_13",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Door's unlocked, come straight in! 🚪✨",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "rcs_14",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Just arrived at the 3rd floor, smell that pizza! 🎉🥂",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:01",
-                                "textAnimation": {
-                                        "nod": true,
-                                        "shake": false,
-                                        "blink": false
-                                }
-                        }
-                ]
-        },
-        "ios_lunch_plans.json": {
-                "schemaVersion": "1.0",
-                "header": {
-                        "conversationTitle": "Weekend Lunch Plans (iOS 12h Demo)",
-                        "platform": "iOS Message",
-                        "theme": "light",
-                        "font": "SF Pro (Apple / iOS)",
-                        "emojiFont": "Auto (Preset Default)",
-                        "useTimestamps": true,
-                        "initialTimestamp": "11:45 AM",
-                        "timeFormat": "12h",
-                        "realDelayBetweenBubbles": 1.0,
-                        "fakeDelayBetweenBubbles": "+00:01",
-                        "bubbleWidth": 0,
-                        "maxBubbleWidth": 320,
-                        "textWrapping": true,
-                        "textSize": 20,
-                        "innerPadding": 18,
-                        "lineSpacing": 100,
-                        "bubbleGap": 18,
-                        "showTail": true,
-                        "groupConsecutive": true,
-                        "showStatus": true,
-                        "sentToDeliveredDelay": 0.6,
-                        "deliveredToReadDelay": 1.2,
-                        "entranceAnimation": true,
-                        "growDuration": 10,
-                        "typewriterSpeed": 0,
-                        "screenVisible": true,
-                        "screenOpacity": 100,
-                        "screenWidth": 460,
-                        "screenHeight": 820,
-                        "screenInnerPadding": 24,
-                        "screenCornerRadius": 40,
-                        "screenBackgroundColor": "#FFFFFF",
-                        "autoScroll": true,
-                        "clipToScreen": true,
-                        "scrollSmoothnessFrames": 8
-                },
-                "messages": [
-                        {
-                                "id": "ios_01",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Morning! Still on for tacos today? 🌮",
-                                "realDelay": 0.2
-                        },
-                        {
-                                "id": "ios_02",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "100%! I've been thinking about them all week 😋",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "ios_03",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Haha same! Should we meet at 12:30?",
-                                "realDelay": 1.8,
-                                "timestamp": "12:00 PM"
-                        },
-                        {
-                                "id": "ios_04",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "12:30 works great. See you at La Taqueria! 🙌",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:03",
-                                "textAnimation": {
-                                        "nod": true,
-                                        "shake": false,
-                                        "blink": false
-                                }
-                        },
-                        {
-                                "id": "ios_05",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "I just got here a bit early — grabbing a table on the patio! ☀️",
-                                "realDelay": 1.5,
-                                "timestamp": "+00:15"
-                        },
-                        {
-                                "id": "ios_06",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Awesome! Weather is gorgeous out today 🌴",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "ios_07",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Got a corner booth outside and ordered chips & guac for the table 🥑✨",
-                                "realDelay": 1.8,
-                                "timestamp": "+00:04"
-                        },
-                        {
-                                "id": "ios_08",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Best news all week!! Parking right now, see you in 60 seconds! 🏃‍♂️",
-                                "realDelay": 1.4,
-                                "timestamp": "+00:02"
-                        },
-                        {
-                                "id": "ios_09",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Waving at you from the patio right under the yellow umbrella! 👋🍹",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "ios_10",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Just walked through the gate, spotted you! 😎",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "ios_11",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "The fresh carnitas and fish tacos just arrived too, perfect timing! 🌮🔥",
-                                "realDelay": 1.5,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "ios_12",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Oh man, that looks and smells incredible! Digging in! 🙌🎉",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:01",
-                                "textAnimation": {
-                                        "nod": true,
-                                        "shake": false,
-                                        "blink": false
-                                }
-                        },
-                        {
-                                "id": "ios_13",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Cheers to Friday lunch! 🍻🌮",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:02"
-                        }
-                ]
-        },
-        "whatsapp_project_update.json": {
-                "schemaVersion": "1.0",
-                "header": {
-                        "conversationTitle": "Motion Design Review (WhatsApp Dark Demo)",
-                        "platform": "WhatsApp",
-                        "theme": "dark",
-                        "font": "SF Pro (Apple / iOS)",
-                        "emojiFont": "Auto (Preset Default)",
-                        "useTimestamps": true,
-                        "initialTimestamp": "18:10",
-                        "timeFormat": "24h",
-                        "realDelayBetweenBubbles": 1.0,
-                        "fakeDelayBetweenBubbles": "+00:01",
-                        "bubbleWidth": 0,
-                        "maxBubbleWidth": 320,
-                        "textWrapping": true,
-                        "textSize": 20,
-                        "innerPadding": 18,
-                        "lineSpacing": 100,
-                        "bubbleGap": 18,
-                        "showTail": true,
-                        "groupConsecutive": true,
-                        "showStatus": true,
-                        "sentToDeliveredDelay": 0.6,
-                        "deliveredToReadDelay": 1.2,
-                        "entranceAnimation": true,
-                        "growDuration": 10,
-                        "typewriterSpeed": 0,
-                        "screenVisible": true,
-                        "screenOpacity": 100,
-                        "screenWidth": 460,
-                        "screenHeight": 820,
-                        "screenInnerPadding": 24,
-                        "screenCornerRadius": 36,
-                        "screenBackgroundColor": "#0B141A",
-                        "autoScroll": true,
-                        "clipToScreen": true,
-                        "scrollSmoothnessFrames": 8
-                },
-                "messages": [
-                        {
-                                "id": "wa_01",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Quick check — did the client approve the new 3D title sequence? 👀",
-                                "realDelay": 0.2
-                        },
-                        {
-                                "id": "wa_02",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Yes!! Zero revisions on the animation timing 🎉🙌",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "wa_03",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Wait seriously?! Zero revisions on a Friday night?!",
-                                "realDelay": 2.0,
-                                "timestamp": "+00:01",
-                                "textAnimation": {
-                                        "nod": false,
-                                        "shake": true,
-                                        "blink": false
-                                }
-                        },
-                        {
-                                "id": "wa_04",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "I know right! They loved the scripted chat transition in scene 2 💬✨",
-                                "realDelay": 1.2,
-                                "timestamp": "18:15"
-                        },
-                        {
-                                "id": "wa_05",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Huge congrats to the whole crew! Upload the final package to the shared drive 🥂🚀",
-                                "realDelay": 1.5,
-                                "timestamp": "+00:03"
-                        },
-                        {
-                                "id": "wa_06",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Already uploaded! Have an awesome weekend everyone! 🌙✌️",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:02"
-                        },
-                        {
-                                "id": "wa_07",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Did you also include the Lottie export for the mobile app team? 📱",
-                                "realDelay": 1.4,
-                                "timestamp": "+00:02"
-                        },
-                        {
-                                "id": "wa_08",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Yes, both JSON and dotLottie formats are in /assets/lottie! 📦",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "wa_09",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Awesome! And the typography package?",
-                                "realDelay": 1.5,
-                                "timestamp": "+00:03"
-                        },
-                        {
-                                "id": "wa_10",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "All Google & system fonts linked in the documentation 📝✨",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:01"
-                        },
-                        {
-                                "id": "wa_11",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "Perfect handoff. Producer just signed off on the invoice too 💸👏",
-                                "realDelay": 1.4,
-                                "timestamp": "+00:02"
-                        },
-                        {
-                                "id": "wa_12",
-                                "type": "text",
-                                "direction": "sent",
-                                "text": "Best news ever! Drinks on the company tonight! 🍻🥳",
-                                "realDelay": 1.2,
-                                "timestamp": "+00:01",
-                                "textAnimation": {
-                                        "nod": true,
-                                        "shake": false,
-                                        "blink": false
-                                }
-                        },
-                        {
-                                "id": "wa_13",
-                                "type": "text",
-                                "direction": "received",
-                                "text": "See you all on Monday! Enjoy the weekend! 🎉🕺",
-                                "realDelay": 1.0,
-                                "timestamp": "+00:02"
-                        }
-                ]
+                "screen": { "visible": true, "opacity": 100, "width": 460, "height": 820, "innerPadding": 24, "backgroundColor": "#F8FAFC", "cornerRadius": 36, "autoScroll": true, "clipOverflow": true, "useScreenAsMask": true, "scrollDurationFrames": 8 },
+                "animation": { "animStyle": "clementine", "enableIn": true, "inTime": 0.45, "enableOut": false, "outTime": 0.45, "readTime": 2.0, "linkReadTime": true, "secPer25": 1.2, "textAnimationEffect": "none" }
+            },
+            "messages": [
+                { "id": "rcs_01", "type": "sent", "text": "Just wrapped up the edit at the studio! Heading back now 🎬✨", "realDelay": 0.2 },
+                { "id": "rcs_02", "type": "received", "text": "Hey, are you at home?", "realDelay": 2.0, "timestamp": "+00:02" },
+                { "id": "rcs_03", "type": "sent", "text": "Just unlocked the front door! Why, what's up? 🔑🏠", "realDelay": 1.2, "timestamp": "+00:01" },
+                { "id": "rcs_04", "type": "received", "text": "Look outside on the porch, I dropped off iced lattes and croissants ☕🥐", "realDelay": 1.8, "timestamp": "14:26", "reactions": [{ "emoji": "☕", "count": 1, "delay": 0.4 }, { "emoji": "❤️", "count": 1, "delay": 0.6 }] },
+                { "id": "rcs_05", "type": "sent", "text": "NO WAY!! You are an absolute lifesaver 😭🙌", "realDelay": 1.0, "timestamp": "+00:01", "textEffect": "nod", "balloon": { "geometry": "explosion", "spikeCount": 14, "spikeDepth": 65, "fillColor": "#FEF08A" }, "reactions": [{ "emoji": "🙌", "count": 1, "delay": 0.4 }] },
+                { "id": "rcs_06", "type": "received", "text": "Haha enjoy! Did you finish rendering the motion graphics reel?", "realDelay": 1.5, "timestamp": "+00:02" },
+                { "id": "rcs_07", "type": "sent", "text": "Yep! Exporting the final ProRes master right now. Want to preview it tonight? 🚀", "realDelay": 1.2, "timestamp": "+00:01" },
+                { "id": "rcs_08", "type": "received", "text": "100%! Come by around 7pm and we'll order pizza 🍕🔥", "realDelay": 1.5, "timestamp": "+00:04", "reactions": [{ "emoji": "🍕", "count": 2, "delay": 0.45 }] }
+            ]
         }
-};
+    };
+
+    var conversationList = []; // { label, sourceType, fileObj, projectItem, data }
 
     function getConversationFolder() {
         var base = getScriptBaseFolder();
         var targetPath = (base && base.fsName ? base.fsName : ".") + "/conversation";
         try {
             if (typeof Folder !== "undefined") {
-                var convFolder = new Folder(targetPath);
-                if (!convFolder.exists) {
-                    try { convFolder.create(); } catch (e) {}
-                }
-                return convFolder;
+                var cf = new Folder(targetPath);
+                if (!cf.exists) { try { cf.create(); } catch (e) {} }
+                return cf;
             }
         } catch (e2) {}
         return makeFallbackFolder(targetPath);
     }
 
-    function ensureConversationFiles() {
-        try {
-            var folder = getConversationFolder();
-            for (var fileName in DEFAULT_CONVERSATIONS) {
-                if (DEFAULT_CONVERSATIONS.hasOwnProperty(fileName)) {
-                    var f = new File(folder.fsName + "/" + fileName);
-                    if (!f.exists) {
-                        f.encoding = "UTF-8";
-                        if (f.open("w")) {
-                            f.write(JSONPolyfill.stringify(DEFAULT_CONVERSATIONS[fileName], null, 2));
-                            f.close();
-                        }
-                    }
-                }
-            }
-        } catch (e) {}
-    }
-
-    // Holds metadata of discovered conversations:
-    // [{ fileName, label, filePath, source: "folder"|"ae_project"|"builtin", data }]
-    var discoveredConversations = [];
-
-    function isValidConversationObject(obj) {
-        if (!obj || typeof obj !== "object") return false;
-        if (obj.$schema && !obj.messages && !obj.header) return false;
-        if (obj.messages && obj.messages instanceof Array) return true;
-        if (obj.header && typeof obj.header === "object") return true;
-        return false;
-    }
-
-    function normalizeConversationHeader(hdr) {
-        if (!hdr || typeof hdr !== "object") return {};
-        var typo = hdr.typography || {};
-        var appCfg = hdr.appearance || {};
-        var cols = appCfg.colors || {};
-        var scr = hdr.screen || {};
-        var anim = hdr.animation || {};
-
-        if (!hdr.textWrap) {
-            if (typo.textWrap) {
-                hdr.textWrap = String(typo.textWrap).toLowerCase();
-            } else if (hdr.textWrapping !== undefined) {
-                hdr.textWrap = hdr.textWrapping ? "pretty" : "none";
-            } else {
-                hdr.textWrap = "pretty";
-            }
-        }
-        if (hdr.textWrapping === undefined) {
-            hdr.textWrapping = (hdr.textWrap !== "none");
-        }
-
-        if (!hdr.conversationTitle && hdr.title) hdr.conversationTitle = hdr.title;
-        if (hdr.useTimestamps === undefined && hdr.showTimestamps !== undefined) hdr.useTimestamps = hdr.showTimestamps;
-
-        if (!hdr.font && typo.fontFamily) hdr.font = typo.fontFamily;
-        if (!hdr.emojiFont && typo.emojiFont && typo.emojiFont.indexOf("Auto") === -1) hdr.emojiFont = typo.emojiFont;
-        if (hdr.bubbleWidth === undefined && typo.bubbleWidth !== undefined && typo.bubbleWidth > 0) hdr.bubbleWidth = typo.bubbleWidth;
-        if (hdr.maxBubbleWidth === undefined && typo.maxBubbleWidth !== undefined) hdr.maxBubbleWidth = typo.maxBubbleWidth;
-        if (hdr.textSize === undefined && typo.textSize !== undefined) hdr.textSize = typo.textSize;
-        if (hdr.lineSpacing === undefined && typo.leadingPercent !== undefined) hdr.lineSpacing = typo.leadingPercent;
-        if (hdr.bubbleGap === undefined && typo.bubbleGap !== undefined) hdr.bubbleGap = typo.bubbleGap;
-
-        if (hdr.showTail === undefined && appCfg.showTail !== undefined) hdr.showTail = appCfg.showTail;
-        if (hdr.groupConsecutive === undefined && appCfg.smartGroupTails !== undefined) hdr.groupConsecutive = appCfg.smartGroupTails;
-
-        if (hdr.useScreenAsMask === undefined) {
-            if (scr.useScreenAsMask !== undefined) hdr.useScreenAsMask = scr.useScreenAsMask;
-            else if (hdr.clipToScreen !== undefined) hdr.useScreenAsMask = hdr.clipToScreen;
-            else if (scr.clipOverflow !== undefined) hdr.useScreenAsMask = scr.clipOverflow;
-            else hdr.useScreenAsMask = true;
-        }
-        if (hdr.clipToScreen === undefined) hdr.clipToScreen = hdr.useScreenAsMask;
-
-        if (hdr.screenVisible === undefined && scr.visible !== undefined) hdr.screenVisible = scr.visible;
-        if (hdr.screenOpacity === undefined && scr.opacity !== undefined) hdr.screenOpacity = scr.opacity;
-        if (hdr.screenWidth === undefined && scr.width !== undefined) hdr.screenWidth = scr.width;
-        if (hdr.screenHeight === undefined && scr.height !== undefined) hdr.screenHeight = scr.height;
-        if (hdr.screenInnerPadding === undefined && scr.innerPadding !== undefined) hdr.screenInnerPadding = scr.innerPadding;
-        if (hdr.screenCornerRadius === undefined && scr.cornerRadius !== undefined) hdr.screenCornerRadius = scr.cornerRadius;
-        if (!hdr.screenBackgroundColor && scr.backgroundColor) hdr.screenBackgroundColor = scr.backgroundColor;
-        if (hdr.autoScroll === undefined && scr.autoScroll !== undefined) hdr.autoScroll = scr.autoScroll;
-        if (hdr.clipToScreen === undefined && scr.clipOverflow !== undefined) hdr.clipToScreen = scr.clipOverflow;
-        if (hdr.scrollSmoothnessFrames === undefined && scr.scrollDurationFrames !== undefined) hdr.scrollSmoothnessFrames = scr.scrollDurationFrames;
-
-        if (hdr.entranceAnimation === undefined && anim.animateEntrance !== undefined) hdr.entranceAnimation = anim.animateEntrance;
-        if (hdr.growDuration === undefined && anim.bubbleGrowFrames !== undefined) hdr.growDuration = anim.bubbleGrowFrames;
-
-        if (!hdr.sentColors && (cols.sentBubble || cols.sentText || cols.sentTime)) {
-            hdr.sentColors = {
-                bubble: cols.sentBubble,
-                text: cols.sentText,
-                time: cols.sentTime
-            };
-        }
-        if (!hdr.receivedColors && (cols.receivedBubble || cols.receivedText || cols.receivedTime)) {
-            hdr.receivedColors = {
-                bubble: cols.receivedBubble,
-                text: cols.receivedText,
-                time: cols.receivedTime
-            };
-        }
-        return hdr;
-    }
-
-    function normalizeConversationData(parsed) {
-        if (!parsed || typeof parsed !== "object") return parsed;
-        if (parsed.header) {
-            normalizeConversationHeader(parsed.header);
-        }
-        if (parsed.messages && parsed.messages instanceof Array) {
-            for (var i = 0; i < parsed.messages.length; i++) {
-                var m = parsed.messages[i];
-                if (!m) continue;
-                if (m.textWrap) {
-                    m.textWrap = String(m.textWrap).toLowerCase();
-                }
-                if (!m.direction && (m.type === "sent" || m.type === "received")) {
-                    m.direction = m.type;
-                    m.type = m.dialogType || "text";
-                }
-                if (!m.textAnimation && m.textEffect && m.textEffect !== "none") {
-                    var eff = String(m.textEffect).toLowerCase();
-                    m.textAnimation = {
-                        nod: eff === "nod",
-                        shake: eff === "shake",
-                        blink: eff === "blink"
-                    };
-                }
-            }
-        }
-        return parsed;
-    }
-
-    function loadConversationFromFile(fileObj) {
-        try {
-            if (!fileObj || !fileObj.exists) return null;
-            fileObj.encoding = "UTF-8";
-            if (fileObj.open("r")) {
-                var raw = fileObj.read();
-                fileObj.close();
-                if (raw && raw.length > 2) {
-                    var parsed = JSONPolyfill.parse(raw);
-                    if (isValidConversationObject(parsed)) {
-                        return normalizeConversationData(parsed);
-                    }
-                }
-            }
-        } catch (e) {}
-        return null;
-    }
-
-    function scanConversations() {
-        ensureConversationFiles();
-        discoveredConversations = [];
+    function scanConversationFolder() {
+        conversationList = [];
         var seenNames = {};
-
-        // 1. Scan /conversation/ folder for *.json files (excluding schema files)
         try {
             var folder = getConversationFolder();
-            if (folder && folder.exists && typeof folder.getFiles === "function") {
+            if (folder && folder.exists) {
                 var files = folder.getFiles("*.json");
-                if (files && files.length > 0) {
-                    files.sort(function(a, b) {
-                        return String(a.name).toLowerCase() < String(b.name).toLowerCase() ? -1 : 1;
+                if (files && files.length) {
+                    files.sort(function (a, b) {
+                        var na = (a.name || "").toLowerCase();
+                        var nb = (b.name || "").toLowerCase();
+                        return na < nb ? -1 : (na > nb ? 1 : 0);
                     });
                     for (var i = 0; i < files.length; i++) {
                         var f = files[i];
-                        if (!(f instanceof File)) continue;
-                        var fName = decodeURI(f.name);
-                        if (fName.toLowerCase().indexOf("schema") !== -1) continue;
-                        var parsed = loadConversationFromFile(f);
-                        if (parsed) {
-                            var title = (parsed.header && (parsed.header.conversationTitle || parsed.header.title))
-                                ? (parsed.header.conversationTitle || parsed.header.title)
-                                : fName;
-                            discoveredConversations.push({
-                                fileName: fName,
-                                label: fName,
-                                filePath: f.fsName,
-                                source: "folder",
-                                data: parsed
-                            });
-                            seenNames[fName] = true;
-                        }
-                    }
-                }
-            }
-        } catch (e) {}
-
-        // 2. Also detect .json FootageItems imported directly in the After Effects Project panel
-        try {
-            if (typeof app !== "undefined" && app.project && app.project.numItems) {
-                for (var pIdx = 1; pIdx <= app.project.numItems; pIdx++) {
-                    var projItem = app.project.item(pIdx);
-                    if (projItem && projItem.mainSource && projItem.file) {
-                        var pName = decodeURI(projItem.file.name);
-                        if (/\.json$/i.test(pName) && pName.toLowerCase().indexOf("schema") === -1 && pName.toLowerCase() !== "presets.json") {
-                            if (!seenNames[pName]) {
-                                var parsedProj = loadConversationFromFile(projItem.file);
-                                if (parsedProj) {
-                                    var pTitle = (parsedProj.header && (parsedProj.header.conversationTitle || parsedProj.header.title))
-                                        ? (parsedProj.header.conversationTitle || parsedProj.header.title)
-                                        : pName;
-                                    discoveredConversations.push({
-                                        fileName: pName,
-                                        label: pName,
-                                        filePath: projItem.file.fsName,
-                                        source: "ae_project",
-                                        data: parsedProj
+                        var fname = String(f.name || "");
+                        if (fname === "conversation_schema.json") continue;
+                        try {
+                            f.encoding = "UTF-8";
+                            if (f.open("r")) {
+                                var txt = f.read();
+                                f.close();
+                                var data = JSONSafe.parse(txt);
+                                if (data && data.messages) {
+                                    conversationList.push({
+                                        label: fname,
+                                        sourceType: "file",
+                                        fileObj: f,
+                                        projectItem: null,
+                                        data: data
                                     });
-                                    seenNames[pName] = true;
+                                    seenNames[fname] = true;
                                 }
                             }
-                        }
+                        } catch (eRead) {}
                     }
                 }
             }
-        } catch (e) {}
+        } catch (eFolder) {}
 
-        // 3. Fallback to built-in conversations if running in a sandboxed/virtual environment
-        for (var defName in DEFAULT_CONVERSATIONS) {
-            if (DEFAULT_CONVERSATIONS.hasOwnProperty(defName) && !seenNames[defName]) {
-                var defData = normalizeConversationData(cloneObject(DEFAULT_CONVERSATIONS[defName]));
-                var defTitle = (defData.header && (defData.header.conversationTitle || defData.header.title))
-                    ? (defData.header.conversationTitle || defData.header.title)
-                    : defName;
-                discoveredConversations.push({
-                    fileName: defName,
-                    label: defName,
-                    filePath: getConversationFolder().fsName + "/" + defName,
-                    source: "builtin",
-                    data: defData
-                });
-                seenNames[defName] = true;
-            }
-        }
-
-        return discoveredConversations;
-    }
-
-    function saveConversationToFile(convEntry, updatedHeader) {
-        if (!convEntry || !convEntry.data) return false;
-        convEntry.data.header = updatedHeader;
-        if (convEntry.data.header.typography) {
-            convEntry.data.header.typography.textWrap = updatedHeader.textWrap;
-        }
-        if (convEntry.data.header.screen) {
-            convEntry.data.header.screen.useScreenAsMask = updatedHeader.useScreenAsMask;
-            convEntry.data.header.screen.clipOverflow = updatedHeader.useScreenAsMask;
-        }
-        DEFAULT_CONVERSATIONS[convEntry.fileName] = cloneObject(convEntry.data);
+        // Also scan AE Project Panel for .json footage items
         try {
-            var targetPath = convEntry.filePath || (getConversationFolder().fsName + "/" + convEntry.fileName);
-            var f = new File(targetPath);
-            f.encoding = "UTF-8";
-            if (f.open("w")) {
-                f.write(JSONPolyfill.stringify(convEntry.data, null, 2));
-                f.close();
-                return true;
-            }
-        } catch (e) {}
-        return false;
-    }
-
-    function importConversationIntoAEProject(convEntry) {
-        if (!convEntry) return null;
-        try {
-            if (!app.project) return null;
-            var targetPath = convEntry.filePath || (getConversationFolder().fsName + "/" + convEntry.fileName);
-            var f = new File(targetPath);
-            if (!f.exists && convEntry.data) {
-                f.encoding = "UTF-8";
-                if (f.open("w")) {
-                    f.write(JSONPolyfill.stringify(convEntry.data, null, 2));
-                    f.close();
+            if (typeof app !== "undefined" && app.project && app.project.items) {
+                var pCount = app.project.items.length;
+                for (var pi = 1; pi <= pCount; pi++) {
+                    var item = app.project.items[pi] || app.project.items[pi - 1];
+                    if (item && item instanceof FootageItem && item.file && /\.json$/i.test(item.name)) {
+                        var pname = String(item.name);
+                        if (pname === "conversation_schema.json") continue;
+                        try {
+                            var pf = item.file;
+                            pf.encoding = "UTF-8";
+                            if (pf.open("r")) {
+                                var ptxt = pf.read();
+                                pf.close();
+                                var pdata = JSONSafe.parse(ptxt);
+                                if (pdata && pdata.messages) {
+                                    conversationList.push({
+                                        label: "[AE] " + pname,
+                                        sourceType: "project",
+                                        fileObj: pf,
+                                        projectItem: item,
+                                        data: pdata
+                                    });
+                                }
+                            }
+                        } catch (eP) {}
+                    }
                 }
             }
-            if (!f.exists) return null;
+        } catch (eProj) {}
 
-            // Check if already imported in AE project
-            for (var i = 1; i <= app.project.numItems; i++) {
-                var item = app.project.item(i);
-                if (item && item.file && item.file.fsName === f.fsName) {
-                    return item;
+        // Fallback built-in conversations if folder is empty (e.g., browser simulator)
+        if (conversationList.length === 0) {
+            for (var dk in DEFAULT_CONVERSATIONS) {
+                if (DEFAULT_CONVERSATIONS.hasOwnProperty(dk) && !seenNames[dk]) {
+                    conversationList.push({
+                        label: dk,
+                        sourceType: "builtin",
+                        fileObj: null,
+                        projectItem: null,
+                        data: cloneObject(DEFAULT_CONVERSATIONS[dk])
+                    });
                 }
             }
-            if (typeof ImportOptions !== "undefined") {
-                var io = new ImportOptions(f);
-                var imported = app.project.importFile(io);
-                return imported;
-            }
-        } catch (e) {}
-        return null;
+        }
     }
 
     // =========================================================================
-    // 2C. TIMESTAMP & REAL / FAKE DELAY CALCULATION ENGINE
+    // 4. TIMESTAMP, REAL DELAY & REACTION NORMALIZATION ENGINE
     // =========================================================================
     function parseTimeToMinutes(timeStr) {
-        if (timeStr === undefined || timeStr === null) return 14 * 60 + 20;
-        var s = String(timeStr).replace(/^\s+|\s+$/g, "");
-        if (!s) return 14 * 60 + 20;
-
-        var isPM = /pm/i.test(s);
-        var isAM = /am/i.test(s);
-        var clean = s.replace(/[^0-9:]/g, "");
-        var parts = clean.split(":");
+        if (!timeStr) return 9 * 60 + 41;
+        var s = trimStr(String(timeStr)).toUpperCase();
+        var isPM = s.indexOf("PM") !== -1;
+        var isAM = s.indexOf("AM") !== -1;
+        s = s.replace(/AM|PM/g, "");
+        s = trimStr(s);
+        var parts = s.split(":");
         var hh = parseInt(parts[0], 10);
         var mm = parts.length > 1 ? parseInt(parts[1], 10) : 0;
-        if (isNaN(hh)) hh = 14;
-        if (isNaN(mm)) mm = 0;
-
+        if (isNaN(hh)) hh = 9;
+        if (isNaN(mm)) mm = 41;
         if (isPM && hh < 12) hh += 12;
         if (isAM && hh === 12) hh = 0;
-
-        return ((hh * 60 + mm) % 1440 + 1440) % 1440;
+        hh = ((hh % 24) + 24) % 24;
+        mm = ((mm % 60) + 60) % 60;
+        return hh * 60 + mm;
     }
 
-    function parseOffsetToMinutes(offsetStr) {
-        if (offsetStr === undefined || offsetStr === null) return 1;
-        if (typeof offsetStr === "number") return Math.round(offsetStr);
-        var s = String(offsetStr).replace(/^\s+|\s+$/g, "");
-        if (!s) return 1;
-        var clean = s.replace(/^\+/, "").replace(/[^0-9:]/g, "");
-        if (!clean) return 0;
-        var parts = clean.split(":");
+    function parseDeltaMinutes(deltaStr) {
+        if (!deltaStr) return 1;
+        var s = trimStr(String(deltaStr));
+        if (s.charAt(0) === "+") s = s.substring(1);
+        var parts = s.split(":");
         if (parts.length >= 2) {
             var hh = parseInt(parts[0], 10) || 0;
             var mm = parseInt(parts[1], 10) || 0;
             return hh * 60 + mm;
         }
-        var onlyMin = parseInt(parts[0], 10);
-        return isNaN(onlyMin) ? 1 : onlyMin;
+        var mOnly = parseInt(s, 10);
+        return isNaN(mOnly) ? 1 : mOnly;
     }
 
-    function formatMinutesToTime(totalMinutes, formatStr) {
-        var mins = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
-        var hh24 = Math.floor(mins / 60);
+    function formatMinutesToClock(totalMins, timeFormat) {
+        var mins = ((Math.round(totalMins) % 1440) + 1440) % 1440;
+        var hh = Math.floor(mins / 60);
         var mm = mins % 60;
         var mmStr = (mm < 10 ? "0" : "") + mm;
-
-        if (String(formatStr).toLowerCase() === "12h") {
-            var suffix = hh24 >= 12 ? " PM" : " AM";
-            var hh12 = hh24 % 12;
-            if (hh12 === 0) hh12 = 12;
-            return hh12 + ":" + mmStr + suffix;
+        if (timeFormat === "12h") {
+            var suffix = (hh >= 12) ? "PM" : "AM";
+            var h12 = hh % 12;
+            if (h12 === 0) h12 = 12;
+            return h12 + ":" + mmStr + " " + suffix;
         }
-        var hhStr = (hh24 < 10 ? "0" : "") + hh24;
+        var hhStr = (hh < 10 ? "0" : "") + hh;
         return hhStr + ":" + mmStr;
     }
 
-    function calculateReadDuration(text) {
-        var cleanText = String(text || "").replace(/^\s+|\s+$/g, "");
-        if (cleanText.length === 0) return 2.0;
-        var words = cleanText.split(/\s+/).length;
-        var wordTime = words * 0.30;
-        var charTime = cleanText.length * 0.055;
-        var readingTime = Math.max(wordTime, charTime);
-        return Math.max(1.5, Math.round((readingTime + 0.8) * 10) / 10);
+    function normalizeReactionsList(rawReactions, defaultDelay) {
+        var out = [];
+        if (!rawReactions) return out;
+        var arr = (rawReactions instanceof Array || Object.prototype.toString.call(rawReactions) === "[object Array]")
+            ? rawReactions
+            : [rawReactions];
+        for (var i = 0; i < arr.length; i++) {
+            var item = arr[i];
+            if (!item) continue;
+            if (typeof item === "string") {
+                var eStr = trimStr(item);
+                if (eStr.length > 0) {
+                    out.push({ emoji: eStr, count: 1, delay: defaultDelay + i * 0.15 });
+                }
+            } else if (typeof item === "object" && item.emoji) {
+                var cnt = parseInt(item.count, 10);
+                if (isNaN(cnt) || cnt < 1) cnt = 1;
+                var dly = (item.delay !== undefined && !isNaN(parseFloat(item.delay)))
+                    ? Math.max(0, parseFloat(item.delay))
+                    : (defaultDelay + i * 0.15);
+                out.push({ emoji: String(item.emoji), count: cnt, delay: dly });
+            }
+        }
+        return out;
     }
 
-    function getMessageDirection(m) {
-        if (!m) return "sent";
-        var d = m.direction || ((m.type === "sent" || m.type === "received") ? m.type : "sent");
-        return (String(d).toLowerCase() === "received") ? "received" : "sent";
-    }
-
-    function computeConversationSchedule(conversationData, overrideHeader) {
-        var hdr = normalizeConversationHeader(overrideHeader || (conversationData && conversationData.header) || {});
-        var msgs = (conversationData && conversationData.messages instanceof Array) ? conversationData.messages : [];
-
-        var initialTimeStr = hdr.initialTimestamp !== undefined ? String(hdr.initialTimestamp) : "14:20";
-        var timeFormat = hdr.timeFormat === "12h" ? "12h" : "24h";
-        var defaultRealDelay = (hdr.realDelayBetweenBubbles !== undefined && !isNaN(parseFloat(hdr.realDelayBetweenBubbles)))
-            ? Math.max(0, parseFloat(hdr.realDelayBetweenBubbles))
-            : 1.0;
-        var defaultFakeDelayStr = hdr.fakeDelayBetweenBubbles !== undefined ? String(hdr.fakeDelayBetweenBubbles) : "+00:01";
-        var defaultFakeOffsetMins = parseOffsetToMinutes(defaultFakeDelayStr);
-        var groupConsecutive = hdr.groupConsecutive !== false;
-        var globalShowTail = hdr.showTail !== false;
-
-        var currentClockMins = parseTimeToMinutes(initialTimeStr);
-        var currentTimelineSec = 0.25; // Slight breathing room at start of comp (0.25s)
+    function computeConversationSchedule(convData, hdr) {
+        var msgs = (convData && convData.messages) ? convData.messages : [];
         var schedule = [];
+        var currentTimeSec = 0.0;
+        var currentClockMins = parseTimeToMinutes(hdr.initialTimestamp || "14:20");
+        var defaultRealDelay = Math.max(0, parseFloat(hdr.realDelayBetweenBubbles) || 1.0);
+        var defaultFakeMins = parseDeltaMinutes(hdr.fakeDelayBetweenBubbles || "+00:01");
+        var defaultReactionDelay = Math.max(0, parseFloat(hdr.reactionDelay) || 0.45);
+        var timeFormat = (hdr.timeFormat === "12h") ? "12h" : "24h";
 
         for (var i = 0; i < msgs.length; i++) {
             var m = msgs[i] || {};
-            var dir = getMessageDirection(m);
-            var msgType = String(m.dialogType || ((m.type !== "sent" && m.type !== "received" && m.type) ? m.type : "text")).toLowerCase();
-            var rawText = m.text !== undefined ? String(m.text) : "";
-            if (msgType !== "text" && !rawText) {
-                rawText = "[" + msgType.toUpperCase() + "]";
+            var dir = (m.type === "sent" || m.direction === "sent") ? "sent" : "received";
+            var textStr = (m.text !== undefined && m.text !== null) ? String(m.text) : "";
+            if (textStr.length > 500) textStr = textStr.substring(0, 500);
+
+            var rDelay = (m.realDelay !== undefined && m.realDelay !== null && !isNaN(parseFloat(m.realDelay)))
+                ? Math.max(0, parseFloat(m.realDelay))
+                : (i === 0 ? 0.2 : defaultRealDelay);
+            currentTimeSec += rDelay;
+
+            var tsRaw = (m.timestamp !== undefined && m.timestamp !== null) ? trimStr(String(m.timestamp)) : "";
+            if (tsRaw.length > 0) {
+                if (tsRaw.charAt(0) === "+") currentClockMins += parseDeltaMinutes(tsRaw);
+                else currentClockMins = parseTimeToMinutes(tsRaw);
+            } else if (i > 0) {
+                currentClockMins += defaultFakeMins;
             }
 
-            // 1. Real Delay calculation (seconds in AE timeline)
-            var realDelayUsed = 0;
-            if (i === 0) {
-                if (m.realDelay !== undefined && m.realDelay !== null && !isNaN(parseFloat(m.realDelay))) {
-                    realDelayUsed = Math.max(0, parseFloat(m.realDelay));
-                    currentTimelineSec = realDelayUsed;
-                } else {
-                    realDelayUsed = 0;
-                }
-            } else {
-                if (m.realDelay !== undefined && m.realDelay !== null && !isNaN(parseFloat(m.realDelay))) {
-                    realDelayUsed = Math.max(0, parseFloat(m.realDelay));
-                } else {
-                    realDelayUsed = defaultRealDelay;
-                }
-                currentTimelineSec += realDelayUsed;
-            }
-            currentTimelineSec = Math.round(currentTimelineSec * 100) / 100;
+            var formattedTs = formatMinutesToClock(currentClockMins, timeFormat);
+            var nextM = (i + 1 < msgs.length) ? msgs[i + 1] : null;
+            var nextDir = nextM ? ((nextM.type === "sent" || nextM.direction === "sent") ? "sent" : "received") : null;
+            var smartTailShow = hdr.smartGroupTails ? (nextDir !== dir) : true;
+            var showTail = (m.showTail !== undefined) ? Boolean(m.showTail) : smartTailShow;
+            var showTs = (m.showTimestamp !== undefined) ? Boolean(m.showTimestamp) : (hdr.showTimestamps !== false);
 
-            // 2. Fake Timestamp calculation (displayed clock time on bubble)
-            var rawTsSpec = (m.timestamp !== undefined && m.timestamp !== null) ? String(m.timestamp).replace(/^\s+|\s+$/g, "") : "";
-            var fakeMode = "auto";
-            if (i === 0) {
-                if (rawTsSpec.length > 0) {
-                    if (rawTsSpec.charAt(0) === "+") {
-                        currentClockMins += parseOffsetToMinutes(rawTsSpec);
-                        fakeMode = "relative (" + rawTsSpec + ")";
-                    } else {
-                        currentClockMins = parseTimeToMinutes(rawTsSpec);
-                        fakeMode = "direct (" + rawTsSpec + ")";
-                    }
-                } else {
-                    fakeMode = "initial (" + initialTimeStr + ")";
-                }
-            } else {
-                if (rawTsSpec.length > 0) {
-                    if (rawTsSpec.charAt(0) === "+") {
-                        currentClockMins += parseOffsetToMinutes(rawTsSpec);
-                        fakeMode = "relative (" + rawTsSpec + ")";
-                    } else {
-                        currentClockMins = parseTimeToMinutes(rawTsSpec);
-                        fakeMode = "direct (" + rawTsSpec + ")";
-                    }
-                } else {
-                    currentClockMins += defaultFakeOffsetMins;
-                    fakeMode = "auto (" + defaultFakeDelayStr + ")";
-                }
-            }
-
-            var formattedTime = formatMinutesToTime(currentClockMins, timeFormat);
-
-            // 3. Tail & consecutive grouping logic
-            var nextMsg = (i + 1 < msgs.length) ? msgs[i + 1] : null;
-            var nextDir = nextMsg ? getMessageDirection(nextMsg) : null;
-            var isLastInCluster = (nextDir !== dir);
-            var bubbleShowTail = globalShowTail;
-            if ( m.showTail !== undefined && m.showTail !== null ) {
-                bubbleShowTail = !!m.showTail;
-            } else if (groupConsecutive && !isLastInCluster) {
-                bubbleShowTail = false;
-            }
-
-            var bubbleShowStatus = (hdr.showStatus !== false) && (dir === "sent");
-            if (m.showStatus !== undefined && m.showStatus !== null) {
-                bubbleShowStatus = !!m.showStatus && (dir === "sent");
-            }
+            var reactions = (hdr.showReactions !== false)
+                ? normalizeReactionsList(m.reactions, defaultReactionDelay)
+                : [];
 
             schedule.push({
                 index: i,
-                id: m.id || ("msg_" + (i < 9 ? "0" : "") + (i + 1)),
-                type: msgType,
+                id: m.id || ("msg_" + (i + 1)),
                 direction: dir,
-                text: rawText,
-                textWrap: (m.textWrap !== undefined && m.textWrap !== null && m.textWrap !== "") ? String(m.textWrap).toLowerCase() : null,
-                startTime: currentTimelineSec,
-                realDelayUsed: realDelayUsed,
-                hasCustomRealDelay: (m.realDelay !== undefined && m.realDelay !== null),
-                rawTimestampSpec: rawTsSpec,
-                fakeMode: fakeMode,
-                formattedTimestamp: formattedTime,
-                clockMinutes: currentClockMins,
-                showTail: bubbleShowTail,
-                showStatus: bubbleShowStatus,
-                textAnimation: m.textAnimation || null,
-                rcsPayload: m.rcs || null
+                text: textStr,
+                startTime: currentTimeSec,
+                formattedTimestamp: formattedTs,
+                showTail: showTail,
+                showTimestamp: showTs,
+                textWrap: m.textWrap || hdr.textWrap || "pretty",
+                textEffect: m.textEffect || hdr.textAnimationEffect || "none",
+                balloonOverride: m.balloon || null,
+                reactions: reactions
             });
         }
-
         return schedule;
     }
 
     // =========================================================================
-    // 3. STATIC SHAPE GENERATORS & DYNAMIC EXPRESSIONS
+    // 5. UNICODE EMOJI DETECTION & ADVANCED TEXT WRAPPING
     // =========================================================================
-    function computeScreenRectData(w, h, r) {
-        r = Math.min(r, w / 2, h / 2);
-        var k = 0.55228475;
-        var kr = r * k;
-        var hw = w / 2;
-        var hh = h / 2;
-        var v = [
-            [-hw + r, -hh],
-            [hw - r, -hh],
-            [hw, -hh + r],
-            [hw, hh - r],
-            [hw - r, hh],
-            [-hw + r, hh],
-            [-hw, hh - r],
-            [-hw, -hh + r]
-        ];
-        var iT = [
-            [-kr, 0], [0, 0], [0, -kr], [0, 0],
-            [kr, 0],  [0, 0], [0, kr],  [0, 0]
-        ];
-        var oT = [
-            [0, 0], [kr, 0],  [0, 0], [0, kr],
-            [0, 0], [-kr, 0], [0, 0], [0, -kr]
-        ];
-        return { v: v, i: iT, o: oT };
+    function isEmojiCodePoint(cp) {
+        if (cp >= 0x1F300 && cp <= 0x1FAFF) return true;
+        if (cp >= 0x2600 && cp <= 0x27BF) return true;
+        if (cp >= 0x2300 && cp <= 0x23FF) return true;
+        if (cp >= 0x2B00 && cp <= 0x2BFF) return true;
+        if (cp === 0xFE0F || cp === 0x200D || cp === 0x20E3) return true;
+        return false;
     }
 
-    function computeShapeData(w, h, r, showTail, isSent, tailStyleNum) {
-        r = Math.min(r, w / 2, h / 2);
-        var k = 0.55228475;
-        var kr = r * k;
-        var v = [], iT = [], oT = [];
-
-        if (!showTail || tailStyleNum === 3) {
-            v = [[r,0],[w-r,0],[w,r],[w,h-r],[w-r,h],[r,h],[0,h-r],[0,r]];
-            iT = [[-kr,0],[0,0],[0,-kr],[0,0],[kr,0],[0,0],[0,kr],[0,0]];
-            oT = [[0,0],[kr,0],[0,0],[0,kr],[0,0],[-kr,0],[0,0],[0,-kr]];
-        } else if (isSent) {
-            if (tailStyleNum === 2) {
-                var tw = 12, th = 16;
-                v = [[r,0],[w-r,0],[w,r],[w,h-th],[w+tw,h],[w-r,h],[r,h],[0,h-r],[0,r]];
-                iT = [[-kr,0],[0,0],[0,-kr],[0,0],[-2,-4],[4,0],[0,0],[0,kr],[0,0]];
-                oT = [[0,0],[kr,0],[0,0],[0,6],[-4,2],[0,0],[-kr,0],[0,0],[0,-kr]];
-            } else {
-                var tw = 10, th = 18;
-                v = [[r,0],[w-r,0],[w,r],[w,h-th],[w+tw,h],[w-r,h],[r,h],[0,h-r],[0,r]];
-                iT = [[-kr,0],[0,0],[0,-kr],[0,0],[-2,-6],[5,2],[0,0],[0,kr],[0,0]];
-                oT = [[0,0],[kr,0],[0,0],[0,8],[-6,2],[0,0],[-kr,0],[0,0],[0,-kr]];
+    function applyEmojiFontRanges(textDoc, str, emojiFontFamily) {
+        if (!emojiFontFamily || !textDoc || typeof textDoc.characterRange !== "function") return;
+        try {
+            var len = str.length;
+            var inRun = false;
+            var runStart = 0;
+            var i = 0;
+            while (i < len) {
+                var c = str.charCodeAt(i);
+                var step = 1;
+                var cp = c;
+                if (c >= 0xD800 && c <= 0xDBFF && i + 1 < len) {
+                    var c2 = str.charCodeAt(i + 1);
+                    if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+                        cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
+                        step = 2;
+                    }
+                }
+                var isEm = isEmojiCodePoint(cp);
+                if (isEm && !inRun) {
+                    inRun = true;
+                    runStart = i;
+                } else if (!isEm && inRun) {
+                    try { textDoc.characterRange(runStart, i).font = emojiFontFamily; } catch (eR) {}
+                    inRun = false;
+                }
+                i += step;
             }
-        } else {
-            if (tailStyleNum === 2) {
-                var tw = 12, th = 16;
-                v = [[r,0],[w-r,0],[w,r],[w,h-r],[w-r,h],[0,h],[-tw,h],[0,h-th],[0,r]];
-                iT = [[-kr,0],[0,0],[0,-kr],[0,0],[kr,0],[0,0],[4,2],[2,-4],[0,0]];
-                oT = [[0,0],[kr,0],[0,0],[0,kr],[0,0],[-4,0],[2,-4],[0,-6],[0,-kr]];
+            if (inRun) {
+                try { textDoc.characterRange(runStart, len).font = emojiFontFamily; } catch (eR2) {}
+            }
+        } catch (eAll) {}
+    }
+
+    function estimateWordWidthPx(word, fontSize) {
+        var w = 0;
+        for (var i = 0; i < word.length; i++) {
+            var ch = word.charAt(i);
+            var code = word.charCodeAt(i);
+            if (code >= 0xD800 && code <= 0xDBFF) {
+                w += fontSize * 1.1;
+                i++;
+            } else if ("ilIj.,:;|!'`".indexOf(ch) !== -1) {
+                w += fontSize * 0.30;
+            } else if ("mwMW@#%&".indexOf(ch) !== -1) {
+                w += fontSize * 0.86;
+            } else if (ch >= "A" && ch <= "Z") {
+                w += fontSize * 0.68;
+            } else if (ch === " ") {
+                w += fontSize * 0.28;
             } else {
-                var tw = 10, th = 18;
-                v = [[r,0],[w-r,0],[w,r],[w,h-r],[w-r,h],[r,h],[-tw,h],[0,h-th],[0,r]];
-                iT = [[-kr,0],[0,0],[0,-kr],[0,0],[kr,0],[0,0],[6,2],[2,-6],[0,0]];
-                oT = [[0,0],[kr,0],[0,0],[0,kr],[0,0],[-5,2],[2,-6],[0,-8],[0,-kr]];
+                w += fontSize * 0.56;
             }
         }
-        return { v: v, i: iT, o: oT };
+        return w;
+    }
+
+    function wrapTextLines(rawText, maxTextWidthPx, fontSize, wrapMode) {
+        var text = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        var paragraphs = text.split("\n");
+        var allLines = [];
+        var spaceW = fontSize * 0.28;
+
+        for (var p = 0; p < paragraphs.length; p++) {
+            var para = trimStr(paragraphs[p]);
+            if (para.length === 0) {
+                allLines.push("");
+                continue;
+            }
+            if (wrapMode === "none") {
+                allLines.push(para);
+                continue;
+            }
+            var words = para.split(/\s+/);
+            var greedyLines = [];
+            var curLine = words[0];
+            var curW = estimateWordWidthPx(words[0], fontSize);
+
+            for (var wi = 1; wi < words.length; wi++) {
+                var ww = estimateWordWidthPx(words[wi], fontSize);
+                if (curW + spaceW + ww <= maxTextWidthPx) {
+                    curLine += " " + words[wi];
+                    curW += spaceW + ww;
+                } else {
+                    greedyLines.push(curLine);
+                    curLine = words[wi];
+                    curW = ww;
+                }
+            }
+            greedyLines.push(curLine);
+
+            // "balance" or "pretty": avoid single-word orphan on last line or balance 2+ lines
+            if ((wrapMode === "balance" || wrapMode === "pretty") && greedyLines.length >= 2) {
+                var totalW = 0;
+                for (var li = 0; li < words.length; li++) {
+                    totalW += estimateWordWidthPx(words[li], fontSize) + (li > 0 ? spaceW : 0);
+                }
+                var targetLineW = (wrapMode === "balance")
+                    ? Math.min(maxTextWidthPx, (totalW / greedyLines.length) * 1.08)
+                    : maxTextWidthPx;
+
+                if (wrapMode === "balance") {
+                    var balLines = [];
+                    var bLine = words[0];
+                    var bW = estimateWordWidthPx(words[0], fontSize);
+                    for (var bi = 1; bi < words.length; bi++) {
+                        var bww = estimateWordWidthPx(words[bi], fontSize);
+                        if (bW + spaceW + bww <= targetLineW || balLines.length >= greedyLines.length - 1) {
+                            if (bW + spaceW + bww <= maxTextWidthPx) {
+                                bLine += " " + words[bi];
+                                bW += spaceW + bww;
+                            } else {
+                                balLines.push(bLine);
+                                bLine = words[bi];
+                                bW = bww;
+                            }
+                        } else {
+                            balLines.push(bLine);
+                            bLine = words[bi];
+                            bW = bww;
+                        }
+                    }
+                    balLines.push(bLine);
+                    if (balLines.length <= greedyLines.length) greedyLines = balLines;
+                } else if (wrapMode === "pretty") {
+                    var lastWords = greedyLines[greedyLines.length - 1].split(/\s+/);
+                    var prevWords = greedyLines[greedyLines.length - 2].split(/\s+/);
+                    if (lastWords.length === 1 && prevWords.length >= 3) {
+                        var moved = prevWords.pop();
+                        var candLast = moved + " " + lastWords[0];
+                        if (estimateWordWidthPx(candLast, fontSize) <= maxTextWidthPx) {
+                            greedyLines[greedyLines.length - 2] = prevWords.join(" ");
+                            greedyLines[greedyLines.length - 1] = candLast;
+                        }
+                    }
+                }
+            }
+
+            for (var gi = 0; gi < greedyLines.length; gi++) {
+                allLines.push(greedyLines[gi]);
+            }
+        }
+        return allLines;
+    }
+
+    // =========================================================================
+    // 6. AE-COMIC-TEXT-BUBBLE GEOMETRY & CUBIC BEZIER ENGINE
+    // =========================================================================
+    function lerp2D(a, b, t) {
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    }
+
+    function dist2D(a, b) {
+        var dx = b[0] - a[0];
+        var dy = b[1] - a[1];
+        return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    function evalCubicPt(p0, out0, in1, p1, t) {
+        var c0 = p0;
+        var c1 = [p0[0] + out0[0], p0[1] + out0[1]];
+        var c2 = [p1[0] + in1[0],  p1[1] + in1[1]];
+        var c3 = p1;
+        var u = 1 - t;
+        var uu = u * u, tt = t * t;
+        var uuu = uu * u, ttt = tt * t;
+        return [
+            uuu * c0[0] + 3 * uu * t * c1[0] + 3 * u * tt * c2[0] + ttt * c3[0],
+            uuu * c0[1] + 3 * uu * t * c1[1] + 3 * u * tt * c2[1] + ttt * c3[1]
+        ];
+    }
+
+    function splitCubicSegment(seg, t) {
+        var p0 = seg.p0;
+        var p1 = [seg.p0[0] + seg.out0[0], seg.p0[1] + seg.out0[1]];
+        var p2 = [seg.p1[0] + seg.in1[0],  seg.p1[1] + seg.in1[1]];
+        var p3 = seg.p1;
+
+        var q0 = lerp2D(p0, p1, t);
+        var q1 = lerp2D(p1, p2, t);
+        var q2 = lerp2D(p2, p3, t);
+        var r0 = lerp2D(q0, q1, t);
+        var r1 = lerp2D(q1, q2, t);
+        var s  = lerp2D(r0, r1, t);
+
+        return [
+            { p0: p0, out0: [q0[0] - p0[0], q0[1] - p0[1]], in1: [r0[0] - s[0], r0[1] - s[1]], p1: s },
+            { p0: s,  out0: [r1[0] - s[0], r1[1] - s[1]],   in1: [q2[0] - p3[0], q2[1] - p3[1]], p1: p3 }
+        ];
+    }
+
+    function annotateArcLengths(rawSegs) {
+        var out = [];
+        var total = 0;
+        for (var i = 0; i < rawSegs.length; i++) {
+            var sg = rawSegs[i];
+            var samples = [0];
+            var prev = sg.p0;
+            var segLen = 0;
+            var steps = 12;
+            for (var k = 1; k <= steps; k++) {
+                var pt = evalCubicPt(sg.p0, sg.out0, sg.in1, sg.p1, k / steps);
+                segLen += dist2D(prev, pt);
+                samples.push(segLen);
+                prev = pt;
+            }
+            if (segLen < 0.0001) segLen = 0.0001;
+            out.push({
+                p0: sg.p0, out0: sg.out0, in1: sg.in1, p1: sg.p1,
+                len: segLen,
+                cumStart: total,
+                cumEnd: total + segLen,
+                samples: samples
+            });
+            total += segLen;
+        }
+        for (var j = 0; j < out.length; j++) {
+            out[j].totalLen = total;
+            out[j].uStart = out[j].cumStart / total;
+            out[j].uEnd   = out[j].cumEnd / total;
+        }
+        return out;
+    }
+
+    function arcFractionToBezierT(seg, frac) {
+        var target = frac * seg.len;
+        var smp = seg.samples;
+        var n = smp.length - 1;
+        for (var i = 0; i < n; i++) {
+            if (target <= smp[i + 1] || i === n - 1) {
+                var span = smp[i + 1] - smp[i];
+                var local = span > 0.00001 ? (target - smp[i]) / span : 0;
+                return (i + local) / n;
+            }
+        }
+        return 1.0;
+    }
+
+    function evaluatePerimeterAtU(segs, uRaw) {
+        var u = ((uRaw % 1) + 1) % 1;
+        var seg = segs[segs.length - 1];
+        for (var i = 0; i < segs.length; i++) {
+            if (u <= segs[i].uEnd || i === segs.length - 1) {
+                seg = segs[i];
+                break;
+            }
+        }
+        var uSpan = Math.max(1e-7, seg.uEnd - seg.uStart);
+        var frac = Math.max(0, Math.min(1, (u - seg.uStart) / uSpan));
+        var t = arcFractionToBezierT(seg, frac);
+        var pt = evalCubicPt(seg.p0, seg.out0, seg.in1, seg.p1, t);
+
+        var dt = 0.002;
+        var ptA = evalCubicPt(seg.p0, seg.out0, seg.in1, seg.p1, Math.max(0, t - dt));
+        var ptB = evalCubicPt(seg.p0, seg.out0, seg.in1, seg.p1, Math.min(1, t + dt));
+        var tx = ptB[0] - ptA[0];
+        var ty = ptB[1] - ptA[1];
+        var tLen = Math.sqrt(tx * tx + ty * ty) || 1;
+        tx /= tLen;
+        ty /= tLen;
+        return {
+            point: pt,
+            tangent: [tx, ty],
+            normal: [ty, -tx]
+        };
+    }
+
+    function extractSubpathBetweenU(segs, uStartRaw, uEndRaw) {
+        var uS = ((uStartRaw % 1) + 1) % 1;
+        var uE = ((uEndRaw % 1) + 1) % 1;
+
+        function locate(uVal) {
+            for (var i = 0; i < segs.length; i++) {
+                if (uVal <= segs[i].uEnd || i === segs.length - 1) {
+                    var uSpan = Math.max(1e-7, segs[i].uEnd - segs[i].uStart);
+                    var frac = Math.max(0, Math.min(1, (uVal - segs[i].uStart) / uSpan));
+                    return { idx: i, t: arcFractionToBezierT(segs[i], frac) };
+                }
+            }
+            return { idx: 0, t: 0 };
+        }
+
+        var locS = locate(uS);
+        var locE = locate(uE);
+        var res = [];
+
+        if (uS <= uE && locS.idx === locE.idx) {
+            var sg = segs[locS.idx];
+            var firstCut = splitCubicSegment(sg, locS.t)[1];
+            var tRel = locS.t < 0.9999 ? (locE.t - locS.t) / (1 - locS.t) : 1;
+            var midSeg = splitCubicSegment(firstCut, Math.max(0, Math.min(1, tRel)))[0];
+            res.push(midSeg);
+            return res;
+        }
+
+        var sTail = splitCubicSegment(segs[locS.idx], locS.t)[1];
+        if (dist2D(sTail.p0, sTail.p1) > 0.05) res.push(sTail);
+
+        var idx = (locS.idx + 1) % segs.length;
+        var guard = 0;
+        while (idx !== locE.idx && guard < segs.length + 2) {
+            res.push({ p0: segs[idx].p0, out0: segs[idx].out0, in1: segs[idx].in1, p1: segs[idx].p1 });
+            idx = (idx + 1) % segs.length;
+            guard++;
+        }
+
+        var eHead = splitCubicSegment(segs[locE.idx], locE.t)[0];
+        if (dist2D(eHead.p0, eHead.p1) > 0.05) res.push(eHead);
+        return res;
+    }
+
+    function superellipsePoint(theta, a, b, n) {
+        var ct = Math.cos(theta);
+        var st = Math.sin(theta);
+        var sgnX = ct >= 0 ? 1 : -1;
+        var sgnY = st >= 0 ? 1 : -1;
+        return [
+            a * sgnX * Math.pow(Math.abs(ct), 2 / n),
+            b * sgnY * Math.pow(Math.abs(st), 2 / n)
+        ];
+    }
+
+    function buildSmoothBasePerimeter(A, B, nExp) {
+        var steps = 64;
+        var pts = [];
+        for (var i = 0; i < steps; i++) {
+            var th = -Math.PI * 0.5 + (i / steps) * Math.PI * 2;
+            pts.push(superellipsePoint(th, A, B, nExp));
+        }
+        var raw = [];
+        for (var j = 0; j < steps; j++) {
+            var p0 = pts[j];
+            var p1 = pts[(j + 1) % steps];
+            var pPrev = pts[(j - 1 + steps) % steps];
+            var pNext = pts[(j + 2) % steps];
+            raw.push({
+                p0: p0,
+                out0: [(p1[0] - pPrev[0]) / 6, (p1[1] - pPrev[1]) / 6],
+                in1:  [(p0[0] - pNext[0]) / 6, (p0[1] - pNext[1]) / 6],
+                p1: p1
+            });
+        }
+        return annotateArcLengths(raw);
+    }
+
+    function computeIntervalWeights(count, randPct, salt, seedVal) {
+        var rFrac = clampNum(randPct, 0, 100, 0) / 100.0;
+        var weights = [];
+        var sumW = 0;
+        for (var i = 0; i < count; i++) {
+            var w = 1.0;
+            if (rFrac > 0.001) {
+                var n = seededRandomSigned(seedVal, salt || 101, i);
+                w = Math.max(0.22, 1.0 + n * rFrac * 0.65);
+            }
+            weights.push(w);
+            sumW += w;
+        }
+        return { weights: weights, sumW: sumW };
+    }
+
+    function computePerimeterIntervals(baseSegs, count, randPct, salt, startU, remSpanU, seedVal) {
+        var wInfo = computeIntervalWeights(count, randPct, salt, seedVal);
+        var intervals = [];
+        var cum = 0;
+        for (var i = 0; i < count; i++) {
+            var w = wInfo.weights[i];
+            var u0 = (((startU + (cum / wInfo.sumW) * remSpanU) % 1) + 1) % 1;
+            cum += w;
+            var u1 = (((startU + (cum / wInfo.sumW) * remSpanU) % 1) + 1) % 1;
+            var uMid = (((startU + ((cum - w * 0.5) / wInfo.sumW) * remSpanU) % 1) + 1) % 1;
+            var p0 = evaluatePerimeterAtU(baseSegs, u0).point;
+            var p1 = evaluatePerimeterAtU(baseSegs, u1).point;
+            var evM = evaluatePerimeterAtU(baseSegs, uMid);
+            intervals.push({
+                u0: u0, u1: u1, uMid: uMid,
+                p0: p0, p1: p1,
+                chordW: Math.max(4.0, dist2D(p0, p1)),
+                midPt: evM.point,
+                midNormal: evM.normal
+            });
+        }
+        return intervals;
+    }
+
+    function mergeContiguousBlockyLines(lines, maxRelDiff) {
+        var out = [];
+        for (var i = 0; i < lines.length; i++) {
+            var cur = {
+                left: lines[i].left, right: lines[i].right,
+                top: lines[i].top, bottom: lines[i].bottom,
+                w: lines[i].w
+            };
+            while (i + 1 < lines.length) {
+                var nxt = lines[i + 1];
+                var mxW = Math.max(cur.w, nxt.w, 1);
+                if (Math.abs(cur.w - nxt.w) / mxW <= maxRelDiff) {
+                    cur.left   = Math.min(cur.left, nxt.left);
+                    cur.right  = Math.max(cur.right, nxt.right);
+                    cur.bottom = Math.max(cur.bottom, nxt.bottom);
+                    cur.w      = cur.right - cur.left;
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            out.push(cur);
+        }
+        return out;
+    }
+
+    function buildBubbleLinesPerimeterSegments(textW, textH, cfg, lineSpecs) {
+        var padX = clampNum(cfg.padX !== undefined ? cfg.padX : 26, 0, 300, 26);
+        var padY = clampNum(cfg.padY !== undefined ? cfg.padY : 18, 0, 300, 18);
+        var rawRad = clampNum(cfg.cornerRadius !== undefined ? cfg.cornerRadius : 22, 0, 300, 22);
+        var minLineGap = 4.0;
+
+        var rects = [];
+        if (lineSpecs && lineSpecs.length > 0) {
+            for (var i = 0; i < lineSpecs.length; i++) {
+                var ls = lineSpecs[i];
+                rects.push({
+                    left:   ls.left - padX,
+                    right:  ls.right + padX,
+                    top:    ls.top - padY,
+                    bottom: ls.bottom + padY,
+                    w:      (ls.right - ls.left) + padX * 2.0
+                });
+            }
+        } else {
+            var hw = Math.max(30, (textW || 160) * 0.5 + padX);
+            var hh = Math.max(20, (textH || 60) * 0.5 + padY);
+            rects.push({ left: -hw, right: hw, top: -hh, bottom: hh, w: hw * 2.0 });
+        }
+
+        if (cfg.geometry === "blocky") {
+            rects = mergeContiguousBlockyLines(rects, 0.10);
+        }
+
+        for (var gi = 0; gi < rects.length - 1; gi++) {
+            var cur = rects[gi];
+            var nxt = rects[gi + 1];
+            var ovL = Math.max(cur.left, nxt.left);
+            var ovR = Math.min(cur.right, nxt.right);
+            if (ovR - ovL < minLineGap * 2.0) {
+                var midX = (ovL + ovR) * 0.5;
+                cur.left  = Math.min(cur.left,  midX - minLineGap);
+                cur.right = Math.max(cur.right, midX + minLineGap);
+                nxt.left  = Math.min(nxt.left,  midX - minLineGap);
+                nxt.right = Math.max(nxt.right, midX + minLineGap);
+            }
+            if (cur.bottom < nxt.top) {
+                var midY = (cur.bottom + nxt.top) * 0.5;
+                cur.bottom = midY + 1.0;
+                nxt.top    = midY - 1.0;
+            }
+        }
+
+        var n = rects.length;
+        if (n === 1) {
+            var b0 = rects[0];
+            var w0 = Math.max(40, b0.right - b0.left);
+            var h0 = Math.max(30, b0.bottom - b0.top);
+            var r0 = Math.min(rawRad, w0 * 0.49, h0 * 0.49);
+            var k0 = 0.55228475;
+            var xL = b0.left, xR = b0.right, yT = b0.top, yB = b0.bottom;
+            var raw1 = [];
+            if (r0 <= 0.5) {
+                raw1.push({ p0: [0, yT],  out0: [0,0], in1: [0,0], p1: [xR, yT] });
+                raw1.push({ p0: [xR, yT], out0: [0,0], in1: [0,0], p1: [xR, yB] });
+                raw1.push({ p0: [xR, yB], out0: [0,0], in1: [0,0], p1: [xL, yB] });
+                raw1.push({ p0: [xL, yB], out0: [0,0], in1: [0,0], p1: [xL, yT] });
+                raw1.push({ p0: [xL, yT], out0: [0,0], in1: [0,0], p1: [0, yT] });
+            } else {
+                var topMid = (xL + xR) * 0.5;
+                raw1.push({ p0: [topMid, yT], out0: [0,0], in1: [0,0], p1: [xR - r0, yT] });
+                raw1.push({ p0: [xR - r0, yT], out0: [r0 * k0, 0], in1: [0, -r0 * k0], p1: [xR, yT + r0] });
+                raw1.push({ p0: [xR, yT + r0], out0: [0,0], in1: [0,0], p1: [xR, yB - r0] });
+                raw1.push({ p0: [xR, yB - r0], out0: [0, r0 * k0], in1: [r0 * k0, 0], p1: [xR - r0, yB] });
+                raw1.push({ p0: [xR - r0, yB], out0: [0,0], in1: [0,0], p1: [xL + r0, yB] });
+                raw1.push({ p0: [xL + r0, yB], out0: [-r0 * k0, 0], in1: [0, r0 * k0], p1: [xL, yB - r0] });
+                raw1.push({ p0: [xL, yB - r0], out0: [0,0], in1: [0,0], p1: [xL, yT + r0] });
+                raw1.push({ p0: [xL, yT + r0], out0: [0, -r0 * k0], in1: [-r0 * k0, 0], p1: [xL + r0, yT] });
+                raw1.push({ p0: [xL + r0, yT], out0: [0,0], in1: [0,0], p1: [topMid, yT] });
+            }
+            return annotateArcLengths(raw1);
+        }
+
+        var yCuts = [rects[0].top];
+        for (var yi = 0; yi < n - 1; yi++) {
+            yCuts.push((rects[yi].bottom + rects[yi + 1].top) * 0.5);
+        }
+        yCuts.push(rects[n - 1].bottom);
+
+        var poly = [];
+        poly.push([rects[0].left,  yCuts[0]]);
+        poly.push([rects[0].right, yCuts[0]]);
+        for (var rIdx = 0; rIdx < n - 1; rIdx++) {
+            var yStepR = yCuts[rIdx + 1];
+            if (Math.abs(rects[rIdx].right - rects[rIdx + 1].right) > 0.5) {
+                poly.push([rects[rIdx].right, yStepR]);
+                poly.push([rects[rIdx + 1].right, yStepR]);
+            }
+        }
+        poly.push([rects[n - 1].right, yCuts[n]]);
+        poly.push([rects[n - 1].left,  yCuts[n]]);
+        for (var lIdx = n - 1; lIdx > 0; lIdx--) {
+            var yStepL = yCuts[lIdx];
+            if (Math.abs(rects[lIdx].left - rects[lIdx - 1].left) > 0.5) {
+                poly.push([rects[lIdx].left, yStepL]);
+                poly.push([rects[lIdx - 1].left, yStepL]);
+            }
+        }
+
+        var pLen = poly.length;
+        var cleanPoly = [];
+        for (var ci = 0; ci < pLen; ci++) {
+            var pv = poly[(ci - 1 + pLen) % pLen];
+            var cr = poly[ci];
+            var nx = poly[(ci + 1) % pLen];
+            var d1 = dist2D(pv, cr);
+            if (d1 < 0.25) continue;
+            var v1x = (cr[0] - pv[0]) / d1, v1y = (cr[1] - pv[1]) / d1;
+            var d2 = dist2D(cr, nx);
+            if (d2 < 0.25) continue;
+            var v2x = (nx[0] - cr[0]) / d2, v2y = (nx[1] - cr[1]) / d2;
+            if (Math.abs(v1x * v2y - v1y * v2x) < 0.01 && (v1x * v2x + v1y * v2y) > 0) continue;
+            cleanPoly.push(cr);
+        }
+        poly = cleanPoly;
+        pLen = poly.length;
+
+        var rawSegs = [];
+        var kappa = 0.55228475;
+        var maxR = [];
+        for (var vi = 0; vi < pLen; vi++) {
+            var pPrev2 = poly[(vi - 1 + pLen) % pLen];
+            var pCur2  = poly[vi];
+            var pNext2 = poly[(vi + 1) % pLen];
+            var lenIn  = dist2D(pPrev2, pCur2);
+            var lenOut = dist2D(pCur2, pNext2);
+            maxR.push(Math.min(rawRad, lenIn * 0.45, lenOut * 0.45));
+        }
+
+        var cornerEntryPts = [], cornerExitPts = [];
+        for (var vj = 0; vj < pLen; vj++) {
+            var pPv = poly[(vj - 1 + pLen) % pLen];
+            var pCr = poly[vj];
+            var pNx = poly[(vj + 1) % pLen];
+            var rC = maxR[vj];
+            var dIn  = dist2D(pPv, pCr) || 1;
+            var dOut = dist2D(pCr, pNx) || 1;
+            cornerEntryPts.push([pCr[0] - ((pCr[0] - pPv[0]) / dIn) * rC,  pCr[1] - ((pCr[1] - pPv[1]) / dIn) * rC]);
+            cornerExitPts.push([pCr[0] + ((pNx[0] - pCr[0]) / dOut) * rC, pCr[1] + ((pNx[1] - pCr[1]) / dOut) * rC]);
+        }
+
+        for (var vk = 0; vk < pLen; vk++) {
+            var pA = cornerExitPts[vk];
+            var pB = cornerEntryPts[(vk + 1) % pLen];
+            if (dist2D(pA, pB) > 0.2) {
+                rawSegs.push({ p0: pA, out0: [0, 0], in1: [0, 0], p1: pB });
+            }
+            var nxtIdx = (vk + 1) % pLen;
+            var rNxt = maxR[nxtIdx];
+            if (rNxt > 0.5) {
+                var cV  = poly[nxtIdx];
+                var cEn = cornerEntryPts[nxtIdx];
+                var cEx = cornerExitPts[nxtIdx];
+                rawSegs.push({
+                    p0: cEn,
+                    out0: [(cV[0] - cEn[0]) * kappa, (cV[1] - cEn[1]) * kappa],
+                    in1:  [(cV[0] - cEx[0]) * kappa, (cV[1] - cEx[1]) * kappa],
+                    p1: cEx
+                });
+            }
+        }
+        return annotateArcLengths(rawSegs);
+    }
+
+    function buildElectricPerimeterSegments(textW, textH, cfg, extraPad) {
+        var tw = Math.max(40, textW || 160);
+        var th = Math.max(30, textH || 60);
+        var padX = clampNum(cfg.padX !== undefined ? cfg.padX : 26, 0, 300, 26) + (extraPad || 0);
+        var padY = clampNum(cfg.padY !== undefined ? cfg.padY : 18, 0, 300, 18) + (extraPad || 0);
+        var hw = tw * 0.5 + padX;
+        var hh = th * 0.5 + padY;
+
+        var pointPct = clampNum(cfg.electricPoint !== undefined ? cfg.electricPoint : 58, 10, 150, 58);
+        var skewPct  = clampNum(cfg.electricSkew  !== undefined ? cfg.electricSkew  : -22, -75, 75, -22);
+        var slant = (pointPct / 100.0) * hh * 0.85;
+        var skewY = (skewPct / 100.0) * hh * 0.70;
+
+        var tipY_R = skewY;
+        var tipY_L = -skewY;
+        var topHalfW = Math.max(hw, tw * 0.5 + padX * 0.65 + slant * Math.max(Math.abs(tipY_R), Math.abs(tipY_L)) / Math.max(1, hh));
+        var sideX = topHalfW + slant;
+
+        var verts = [
+            [0, -hh], [topHalfW, -hh], [sideX, tipY_R], [topHalfW, hh],
+            [-topHalfW, hh], [-sideX, tipY_L], [-topHalfW, -hh]
+        ];
+        var rawRad = clampNum(cfg.cornerRadius !== undefined ? cfg.cornerRadius : 0, 0, 120, 0);
+        var nV = verts.length;
+
+        if (rawRad <= 0.5) {
+            var sharp = [];
+            for (var si = 0; si < nV; si++) {
+                sharp.push({ p0: verts[si], out0: [0, 0], in1: [0, 0], p1: verts[(si + 1) % nV] });
+            }
+            return annotateArcLengths(sharp);
+        }
+
+        var raw = [];
+        var kappa = 0.55228475;
+        for (var vi = 0; vi < nV; vi++) {
+            var pPrev = verts[(vi - 1 + nV) % nV];
+            var pCur  = verts[vi];
+            var pNext = verts[(vi + 1) % nV];
+            var pNext2 = verts[(vi + 2) % nV];
+            var lIn  = dist2D(pPrev, pCur) || 1;
+            var lOut = dist2D(pCur, pNext) || 1;
+            var rCur = (vi === 0) ? 0 : Math.min(rawRad, lIn * 0.42, lOut * 0.42);
+            var lNxtOut = dist2D(pNext, pNext2) || 1;
+            var rNxt = ((vi + 1) % nV === 0) ? 0 : Math.min(rawRad, lOut * 0.42, lNxtOut * 0.42);
+
+            var pStart = [pCur[0] + ((pNext[0] - pCur[0]) / lOut) * rCur, pCur[1] + ((pNext[1] - pCur[1]) / lOut) * rCur];
+            var pEnd   = [pNext[0] - ((pNext[0] - pCur[0]) / lOut) * rNxt, pNext[1] - ((pNext[1] - pCur[1]) / lOut) * rNxt];
+            if (dist2D(pStart, pEnd) > 0.2) raw.push({ p0: pStart, out0: [0, 0], in1: [0, 0], p1: pEnd });
+            if (rNxt > 0.5) {
+                var cEx = [pNext[0] + ((pNext2[0] - pNext[0]) / lNxtOut) * rNxt, pNext[1] + ((pNext2[1] - pNext[1]) / lNxtOut) * rNxt];
+                raw.push({
+                    p0: pEnd,
+                    out0: [(pNext[0] - pEnd[0]) * kappa, (pNext[1] - pEnd[1]) * kappa],
+                    in1:  [(pNext[0] - cEx[0]) * kappa,  (pNext[1] - cEx[1]) * kappa],
+                    p1: cEx
+                });
+            }
+        }
+        return annotateArcLengths(raw);
+    }
+
+    function segUnitStartDir(seg) {
+        var dx = seg.out0[0], dy = seg.out0[1];
+        if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+            dx = seg.p1[0] - seg.p0[0]; dy = seg.p1[1] - seg.p0[1];
+        }
+        var d = Math.sqrt(dx * dx + dy * dy) || 1;
+        return [dx / d, dy / d];
+    }
+
+    function segUnitEndDir(seg) {
+        var dx = -seg.in1[0], dy = -seg.in1[1];
+        if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+            dx = seg.p1[0] - seg.p0[0]; dy = seg.p1[1] - seg.p0[1];
+        }
+        var d = Math.sqrt(dx * dx + dy * dy) || 1;
+        return [dx / d, dy / d];
+    }
+
+    function applyWobblyToPerimeterSegments(baseSegs, cfg, rectCornerGuard) {
+        var waves = Math.round(clampNum(cfg.wobblyWaves !== undefined ? cfg.wobblyWaves : 0, 0, 48, 0));
+        var depthPct = clampNum(cfg.wobblyDepth !== undefined ? cfg.wobblyDepth : 0, 0, 60, 0);
+        if (waves < 1 || depthPct <= 0.05) return baseSegs;
+
+        var widthRandPct = clampNum(cfg.wobblyWidthRand !== undefined ? cfg.wobblyWidthRand : 65, 0, 100, 65);
+        var seedVal = sanitizeSeedNumber(cfg.seed, 48271);
+        var depthFrac = depthPct / 100.0;
+        var outRaw = [];
+        var nBase = baseSegs.length;
+        var totalPerim = (nBase > 0 && baseSegs[nBase - 1].totalLen) ? baseSegs[nBase - 1].totalLen : 400;
+
+        for (var si = 0; si < nBase; si++) {
+            var sg = baseSegs[si];
+            var prevSg = baseSegs[(si - 1 + nBase) % nBase];
+            var nextSg = baseSegs[(si + 1) % nBase];
+
+            var uPrevEnd   = segUnitEndDir(prevSg);
+            var uCurStart  = segUnitStartDir(sg);
+            var uCurEnd    = segUnitEndDir(sg);
+            var uNextStart = segUnitStartDir(nextSg);
+            var startAng = Math.acos(Math.max(-1, Math.min(1, uPrevEnd[0] * uCurStart[0] + uPrevEnd[1] * uCurStart[1])));
+            var endAng   = Math.acos(Math.max(-1, Math.min(1, uCurEnd[0]  * uNextStart[0] + uCurEnd[1]  * uNextStart[1])));
+            var isSharpStart = (startAng > 0.22);
+            var isSharpEnd   = (endAng > 0.22);
+
+            if (rectCornerGuard) {
+                var isHoriz = Math.abs(sg.p1[1] - sg.p0[1]) < 0.5 && Math.abs(sg.out0[1]) < 0.5 && Math.abs(sg.in1[1]) < 0.5;
+                var isVert  = Math.abs(sg.p1[0] - sg.p0[0]) < 0.5 && Math.abs(sg.out0[0]) < 0.5 && Math.abs(sg.in1[0]) < 0.5;
+                if (!isHoriz && !isVert) {
+                    outRaw.push({ p0: sg.p0, out0: sg.out0, in1: sg.in1, p1: sg.p1 });
+                    continue;
+                }
+                isSharpStart = true;
+                isSharpEnd   = true;
+            }
+
+            var subCount = Math.max(1, Math.round(waves * (sg.len / Math.max(1, totalPerim))));
+            if (sg.len < 6.0) {
+                outRaw.push({ p0: sg.p0, out0: sg.out0, in1: sg.in1, p1: sg.p1 });
+                continue;
+            }
+
+            var wInfo = computeIntervalWeights(subCount, widthRandPct, 401 + si * 17, seedVal);
+            var cumW = 0;
+            var curSeg = { p0: sg.p0, out0: sg.out0, in1: sg.in1, p1: sg.p1 };
+            var subSegs = [];
+            for (var wi = 0; wi < subCount; wi++) {
+                if (wi === subCount - 1) {
+                    subSegs.push(curSeg);
+                } else {
+                    var remW = wInfo.sumW - cumW;
+                    var frac = wInfo.weights[wi] / Math.max(0.0001, remW);
+                    var splitPair = splitCubicSegment(curSeg, Math.max(0.05, Math.min(0.95, frac)));
+                    subSegs.push(splitPair[0]);
+                    curSeg = splitPair[1];
+                    cumW += wInfo.weights[wi];
+                }
+            }
+
+            var nodeOffsets = [0];
+            for (var ni = 1; ni < subCount; ni++) {
+                var adjW = Math.min(dist2D(subSegs[ni - 1].p0, subSegs[ni - 1].p1), dist2D(subSegs[ni].p0, subSegs[ni].p1));
+                var amp  = adjW * depthFrac * 0.55;
+                var rnd  = seededRandomSigned(seedVal, 503, si, ni);
+                nodeOffsets.push(amp * rnd);
+            }
+            nodeOffsets.push(0);
+
+            var displacedPts = [sg.p0];
+            var displacedNormals = [[0, 0]];
+            for (var pi = 1; pi < subCount; pi++) {
+                var pNode = subSegs[pi].p0;
+                var dA = segUnitEndDir(subSegs[pi - 1]);
+                var dB = segUnitStartDir(subSegs[pi]);
+                var tx = dA[0] + dB[0], ty = dA[1] + dB[1];
+                var tL = Math.sqrt(tx * tx + ty * ty) || 1;
+                var nrm = [ty / tL, -tx / tL];
+                displacedNormals.push(nrm);
+                displacedPts.push([pNode[0] + nrm[0] * nodeOffsets[pi], pNode[1] + nrm[1] * nodeOffsets[pi]]);
+            }
+            displacedNormals.push([0, 0]);
+            displacedPts.push(sg.p1);
+
+            for (var ki = 0; ki < subCount; ki++) {
+                var sub = subSegs[ki];
+                var pA = displacedPts[ki];
+                var pB = displacedPts[ki + 1];
+                var chord = Math.max(2.0, dist2D(pA, pB));
+                var hLen = chord * 0.34;
+                var dirS = segUnitStartDir(sub);
+                var dirE = segUnitEndDir(sub);
+
+                var tanS = [dirS[0], dirS[1]];
+                var tanE = [dirE[0], dirE[1]];
+                if (!(ki === 0 && isSharpStart)) {
+                    var tiltS = seededRandomSigned(seedVal, 601, si, ki) * depthFrac * 0.85;
+                    var nS = [dirS[1], -dirS[0]];
+                    tanS = [dirS[0] + nS[0] * tiltS, dirS[1] + nS[1] * tiltS];
+                    var mS = Math.sqrt(tanS[0] * tanS[0] + tanS[1] * tanS[1]) || 1;
+                    tanS[0] /= mS; tanS[1] /= mS;
+                }
+                if (!(ki === subCount - 1 && isSharpEnd)) {
+                    var tiltE = seededRandomSigned(seedVal, 601, si, ki + 1) * depthFrac * 0.85;
+                    var nE = [dirE[1], -dirE[0]];
+                    tanE = [dirE[0] + nE[0] * tiltE, dirE[1] + nE[1] * tiltE];
+                    var mE = Math.sqrt(tanE[0] * tanE[0] + tanE[1] * tanE[1]) || 1;
+                    tanE[0] /= mE; tanE[1] /= mE;
+                }
+                outRaw.push({
+                    p0: pA,
+                    out0: [tanS[0] * hLen, tanS[1] * hLen],
+                    in1:  [-tanE[0] * hLen, -tanE[1] * hLen],
+                    p1: pB
+                });
+            }
+        }
+        return annotateArcLengths(outRaw);
+    }
+
+    function buildBalloonPerimeterSegments(textW, textH, cfg, lineSpecs) {
+        var tw = Math.max(40, textW || 160);
+        var th = Math.max(30, textH || 60);
+        var padX = clampNum(cfg.padX !== undefined ? cfg.padX : 26, 0, 300, 26);
+        var padY = clampNum(cfg.padY !== undefined ? cfg.padY : 18, 0, 300, 18);
+        var geom = cfg.geometry || "rounded";
+        var raw = [];
+        var rectCornerGuard = false;
+
+        if (geom === "bubble_lines" || geom === "blocky") {
+            var blSegs = buildBubbleLinesPerimeterSegments(tw, th, cfg, lineSpecs);
+            return applyWobblyToPerimeterSegments(blSegs, cfg, true);
+        }
+
+        if (geom === "electric") {
+            var elSegs = buildElectricPerimeterSegments(tw, th, cfg, 0);
+            return applyWobblyToPerimeterSegments(elSegs, cfg, false);
+        }
+
+        if (geom === "wobbly") {
+            var wA = tw * 0.5 + padX;
+            var wB = th * 0.5 + padY;
+            var wR = Math.min(clampNum(cfg.cornerRadius !== undefined ? cfg.cornerRadius : 22, 0, 300, 22), wA * 0.99, wB * 0.99);
+            var wk = 0.55228475;
+            if (wR <= 0.5) {
+                raw.push({ p0: [0, -wB],  out0: [0,0], in1: [0,0], p1: [wA, -wB] });
+                raw.push({ p0: [wA, -wB], out0: [0,0], in1: [0,0], p1: [wA, wB] });
+                raw.push({ p0: [wA, wB],  out0: [0,0], in1: [0,0], p1: [-wA, wB] });
+                raw.push({ p0: [-wA, wB], out0: [0,0], in1: [0,0], p1: [-wA, -wB] });
+                raw.push({ p0: [-wA, -wB],out0: [0,0], in1: [0,0], p1: [0, -wB] });
+            } else {
+                raw.push({ p0: [0, -wB],          out0: [0,0], in1: [0,0], p1: [wA - wR, -wB] });
+                raw.push({ p0: [wA - wR, -wB],    out0: [wR * wk, 0], in1: [0, -wR * wk], p1: [wA, -wB + wR] });
+                raw.push({ p0: [wA, -wB + wR],    out0: [0,0], in1: [0,0], p1: [wA, wB - wR] });
+                raw.push({ p0: [wA, wB - wR],     out0: [0, wR * wk], in1: [wR * wk, 0], p1: [wA - wR, wB] });
+                raw.push({ p0: [wA - wR, wB],     out0: [0,0], in1: [0,0], p1: [-wA + wR, wB] });
+                raw.push({ p0: [-wA + wR, wB],    out0: [-wR * wk, 0], in1: [0, wR * wk], p1: [-wA, wB - wR] });
+                raw.push({ p0: [-wA, wB - wR],    out0: [0,0], in1: [0,0], p1: [-wA, -wB + wR] });
+                raw.push({ p0: [-wA, -wB + wR],   out0: [0, -wR * wk], in1: [-wR * wk, 0], p1: [-wA + wR, -wB] });
+                raw.push({ p0: [-wA + wR, -wB],   out0: [0,0], in1: [0,0], p1: [0, -wB] });
+            }
+            var wBase = annotateArcLengths(raw);
+            var wCfg = (cfg.wobblyWaves >= 1 && cfg.wobblyDepth > 0.05)
+                ? cfg
+                : { wobblyWaves: 8, wobblyDepth: 16, wobblyWidthRand: cfg.wobblyWidthRand !== undefined ? cfg.wobblyWidthRand : 65, seed: cfg.seed };
+            return applyWobblyToPerimeterSegments(wBase, wCfg, true);
+        }
+
+        // Default: "square" or "rounded"
+        var A = tw * 0.5 + padX;
+        var B = th * 0.5 + padY;
+        var rad = (geom === "square") ? 0 : Math.min(clampNum(cfg.cornerRadius !== undefined ? cfg.cornerRadius : 22, 0, 300, 22), A * 0.99, B * 0.99);
+        var k = 0.55228475;
+        if (rad <= 0.5) {
+            raw.push({ p0: [0, -B],  out0: [0,0], in1: [0,0], p1: [A, -B] });
+            raw.push({ p0: [A, -B],  out0: [0,0], in1: [0,0], p1: [A, B] });
+            raw.push({ p0: [A, B],   out0: [0,0], in1: [0,0], p1: [-A, B] });
+            raw.push({ p0: [-A, B],  out0: [0,0], in1: [0,0], p1: [-A, -B] });
+            raw.push({ p0: [-A, -B], out0: [0,0], in1: [0,0], p1: [0, -B] });
+        } else {
+            raw.push({ p0: [0, -B],        out0: [0,0], in1: [0,0], p1: [A - rad, -B] });
+            raw.push({ p0: [A - rad, -B],  out0: [rad * k, 0], in1: [0, -rad * k], p1: [A, -B + rad] });
+            raw.push({ p0: [A, -B + rad],  out0: [0,0], in1: [0,0], p1: [A, B - rad] });
+            raw.push({ p0: [A, B - rad],   out0: [0, rad * k], in1: [rad * k, 0], p1: [A - rad, B] });
+            raw.push({ p0: [A - rad, B],   out0: [0,0], in1: [0,0], p1: [-A + rad, B] });
+            raw.push({ p0: [-A + rad, B],  out0: [-rad * k, 0], in1: [0, rad * k], p1: [-A, B - rad] });
+            raw.push({ p0: [-A, B - rad],  out0: [0,0], in1: [0,0], p1: [-A, -B + rad] });
+            raw.push({ p0: [-A, -B + rad], out0: [0, -rad * k], in1: [-rad * k, 0], p1: [-A + rad, -B] });
+            raw.push({ p0: [-A + rad, -B], out0: [0,0], in1: [0,0], p1: [0, -B] });
+            rectCornerGuard = true;
+        }
+        return applyWobblyToPerimeterSegments(annotateArcLengths(raw), cfg, rectCornerGuard);
+    }
+
+    function applyWobblyToOpenChain(segs, cfg) {
+        var waves = Math.round(clampNum(cfg.wobblyWaves !== undefined ? cfg.wobblyWaves : 0, 0, 48, 0));
+        var depthPct = clampNum(cfg.wobblyDepth !== undefined ? cfg.wobblyDepth : 0, 0, 60, 0);
+        if (waves < 1 || depthPct <= 0.05 || !segs || segs.length === 0) return segs;
+
+        var widthRandPct = clampNum(cfg.wobblyWidthRand !== undefined ? cfg.wobblyWidthRand : 65, 0, 100, 65);
+        var seedVal = sanitizeSeedNumber(cfg.seed, 48271);
+        var depthFrac = depthPct / 100.0;
+        var outSegs = [];
+        var nSeg = segs.length;
+        var totalL = 0;
+        for (var ti = 0; ti < nSeg; ti++) totalL += Math.max(1, dist2D(segs[ti].p0, segs[ti].p1));
+
+        for (var si = 0; si < nSeg; si++) {
+            var sg = segs[si];
+            var segLen = Math.max(1, dist2D(sg.p0, sg.p1));
+            if (segLen < 6.0) { outSegs.push(sg); continue; }
+            var subCount = Math.max(1, Math.round(waves * (segLen / Math.max(1, totalL))));
+            var wInfo = computeIntervalWeights(subCount, widthRandPct, 701 + si * 19, seedVal);
+            var cumW = 0;
+            var curSeg = { p0: sg.p0, out0: sg.out0, in1: sg.in1, p1: sg.p1 };
+            var subSegs = [];
+            for (var wi = 0; wi < subCount; wi++) {
+                if (wi === subCount - 1) subSegs.push(curSeg);
+                else {
+                    var remW = wInfo.sumW - cumW;
+                    var sp = splitCubicSegment(curSeg, Math.max(0.05, Math.min(0.95, wInfo.weights[wi] / Math.max(0.0001, remW))));
+                    subSegs.push(sp[0]);
+                    curSeg = sp[1];
+                    cumW += wInfo.weights[wi];
+                }
+            }
+
+            var nodePts = [sg.p0];
+            for (var ni = 1; ni < subCount; ni++) {
+                var adjW = Math.min(dist2D(subSegs[ni - 1].p0, subSegs[ni - 1].p1), dist2D(subSegs[ni].p0, subSegs[ni].p1));
+                var amp = adjW * depthFrac * 0.50;
+                var dA = segUnitEndDir(subSegs[ni - 1]);
+                var dB = segUnitStartDir(subSegs[ni]);
+                var tx = dA[0] + dB[0], ty = dA[1] + dB[1];
+                var tL = Math.sqrt(tx * tx + ty * ty) || 1;
+                var nrm = [ty / tL, -tx / tL];
+                var rnd = seededRandomSigned(seedVal, 733, si, ni);
+                nodePts.push([subSegs[ni].p0[0] + nrm[0] * amp * rnd, subSegs[ni].p0[1] + nrm[1] * amp * rnd]);
+            }
+            nodePts.push(sg.p1);
+
+            for (var ki = 0; ki < subCount; ki++) {
+                var pA = nodePts[ki], pB = nodePts[ki + 1];
+                var chord = Math.max(2.0, dist2D(pA, pB));
+                var hLen = chord * 0.33;
+                var dirS = segUnitStartDir(subSegs[ki]);
+                var dirE = segUnitEndDir(subSegs[ki]);
+                outSegs.push({
+                    p0: pA,
+                    out0: [dirS[0] * hLen, dirS[1] * hLen],
+                    in1:  [-dirE[0] * hLen, -dirE[1] * hLen],
+                    p1: pB
+                });
+            }
+        }
+        return outSegs;
+    }
+
+    function buildCloudOrExplosionBasePerimeter(textW, textH, cfg) {
+        var tw = Math.max(40, textW || 160);
+        var th = Math.max(30, textH || 60);
+        var padX = clampNum(cfg.padX !== undefined ? cfg.padX : 26, 0, 300, 26);
+        var padY = clampNum(cfg.padY !== undefined ? cfg.padY : 18, 0, 300, 18);
+        var geom = cfg.geometry || "cloud";
+        if (geom === "cloud") {
+            return buildSmoothBasePerimeter(tw * 0.5 + padX + 6, th * 0.5 + padY + 6, 3.4);
+        }
+        return buildSmoothBasePerimeter(tw * 0.5 + padX * 0.85, th * 0.5 + padY * 0.85, 3.2);
+    }
+
+    function buildCloudOrExplosionSegments(baseSegs, cfg, startU, remSpanU) {
+        var geom = cfg.geometry || "cloud";
+        var raw = [];
+        var seedVal = sanitizeSeedNumber(cfg.seed, 48271);
+
+        if (geom === "cloud") {
+            var nPuffs = Math.max(6, Math.round(clampNum(cfg.cloudPuffs !== undefined ? cfg.cloudPuffs : 12, 6, 32, 12)));
+            var depthPct = clampNum(cfg.cloudDepth !== undefined ? cfg.cloudDepth : 42, 10, 120, 42);
+            var puffRandPct = clampNum(cfg.cloudWidthRand !== undefined ? cfg.cloudWidthRand : 20, 0, 100, 20);
+            var intervals = computePerimeterIntervals(baseSegs, nPuffs, puffRandPct, 101, startU, remSpanU, seedVal);
+
+            for (var c = 0; c < intervals.length; c++) {
+                var iv = intervals[c];
+                var puffH = (depthPct / 100.0) * iv.chordW * 0.58;
+                var dx = iv.p1[0] - iv.p0[0], dy = iv.p1[1] - iv.p0[1];
+                var d = iv.chordW;
+                var tx = dx / d, ty = dy / d;
+                var nOut = [ty, -tx];
+                var hLen = puffH * 1.18;
+                raw.push({
+                    p0: iv.p0,
+                    out0: [nOut[0] * hLen - tx * d * 0.14, nOut[1] * hLen - ty * d * 0.14],
+                    in1:  [nOut[0] * hLen + tx * d * 0.14, nOut[1] * hLen + ty * d * 0.14],
+                    p1: iv.p1
+                });
+            }
+            return annotateArcLengths(applyWobblyToOpenChain(raw, cfg));
+        }
+
+        var nSpikes = Math.max(8, Math.round(clampNum(cfg.spikeCount !== undefined ? cfg.spikeCount : 16, 8, 48, 16)));
+        var sDepthPct = clampNum(cfg.spikeDepth !== undefined ? cfg.spikeDepth : 75, 15, 220, 75);
+        var spikeRandPct = clampNum(cfg.spikeWidthRand !== undefined ? cfg.spikeWidthRand : 25, 0, 100, 25);
+        var sIntervals = computePerimeterIntervals(baseSegs, nSpikes, spikeRandPct, 211, startU, remSpanU, seedVal);
+
+        for (var e = 0; e < sIntervals.length; e++) {
+            var siv = sIntervals[e];
+            var jitter = 1.0 + 0.12 * Math.sin(e * 2.3 + 0.5);
+            var spikeOut = (sDepthPct / 100.0) * siv.chordW * 0.62 * jitter;
+            var tip = [siv.midPt[0] + siv.midNormal[0] * spikeOut, siv.midPt[1] + siv.midNormal[1] * spikeOut];
+            var bow1 = lerp2D(siv.p0, tip, 0.45);
+            var bow2 = lerp2D(tip, siv.p1, 0.55);
+            raw.push({
+                p0: siv.p0,
+                out0: [(bow1[0] - siv.p0[0]) * 0.35, (bow1[1] - siv.p0[1]) * 0.35],
+                in1:  [(bow1[0] - tip[0]) * 0.35,    (bow1[1] - tip[1]) * 0.35],
+                p1: tip
+            });
+            raw.push({
+                p0: tip,
+                out0: [(bow2[0] - tip[0]) * 0.35,    (bow2[1] - tip[1]) * 0.35],
+                in1:  [(bow2[0] - siv.p1[0]) * 0.35, (bow2[1] - siv.p1[1]) * 0.35],
+                p1: siv.p1
+            });
+        }
+        return annotateArcLengths(applyWobblyToOpenChain(raw, cfg));
+    }
+
+    function segmentsToClosedShapeData(segs) {
+        var v = [], iT = [], oT = [];
+        for (var i = 0; i < segs.length; i++) {
+            var cur = segs[i];
+            var prev = segs[(i - 1 + segs.length) % segs.length];
+            v.push(cur.p0);
+            oT.push(cur.out0);
+            iT.push(prev.in1);
+        }
+        return { vertices: v, inTangents: iT, outTangents: oT, closed: true };
+    }
+
+    function circleShapeData(cx, cy, r) {
+        var k = 0.55228475 * r;
+        return {
+            vertices:    [[cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy]],
+            inTangents:  [[-k, 0], [0, -k], [k, 0], [0, k]],
+            outTangents: [[k, 0], [0, k], [-k, 0], [0, -k]],
+            closed: true
+        };
+    }
+
+    function computeBalloonAndTail(textW, textH, cfg, lineSpecs) {
+        var geom = cfg.geometry || "rounded";
+        var isTailFirstGeom = (geom === "cloud" || geom === "explosion");
+
+        var basePerimeterSegs = isTailFirstGeom ? buildCloudOrExplosionBasePerimeter(textW, textH, cfg) : null;
+        var segs = isTailFirstGeom ? null : buildBalloonPerimeterSegments(textW, textH, cfg, lineSpecs);
+        var refPerimeterSegs = isTailFirstGeom ? basePerimeterSegs : segs;
+
+        var tailStyle = cfg.tailStyle || "none";
+        var isSplicedTail = (tailStyle === "triangle" || tailStyle === "curved_triangle" || tailStyle === "lightning");
+
+        var paddedBoxW = Math.max(40, (textW || 160) + (cfg.padX || 0) * 2.0);
+        var paddedBoxH = Math.max(30, (textH || 60) + (cfg.padY || 0) * 2.0);
+        var minBoxDim  = Math.min(paddedBoxW, paddedBoxH);
+        var refPerimPx = Math.max(600, Math.min(1300, 2.0 * (paddedBoxW + paddedBoxH)));
+        var widSlider  = clampNum(cfg.tailStartWidth !== undefined ? cfg.tailStartWidth : 2.4, 0.1, 4.0, 2.4);
+        var targetTailWidthPx = Math.max(1.2, Math.min(minBoxDim * 0.65, (widSlider / 100.0) * refPerimPx));
+        var maxTailChordPx    = Math.min(minBoxDim * 0.80, targetTailWidthPx * 1.55);
+
+        var posCenterPct = clampNum(cfg.tailPosition !== undefined ? cfg.tailPosition : 56, 0, 100, 56);
+        var uMid = ((posCenterPct / 100.0) % 1 + 1) % 1;
+
+        var midEval = evaluatePerimeterAtU(refPerimeterSegs, uMid);
+        var pMid = midEval.point;
+        var nOut = midEval.normal;
+
+        var tailLen = Math.max(15, cfg.tailLength || 36);
+        var arX = pMid[0] / Math.max(20, paddedBoxW * 0.5);
+        var arY = pMid[1] / Math.max(15, paddedBoxH * 0.5);
+        var rLen = Math.sqrt(arX * arX + arY * arY) || 1;
+        var dirX = nOut[0] * 0.68 + (arX / rLen) * 0.32;
+        var dirY = nOut[1] * 0.68 + (arY / rLen) * 0.32;
+        var dirMag = Math.sqrt(dirX * dirX + dirY * dirY) || 1;
+        var baseOutAng = Math.atan2(dirY / dirMag, dirX / dirMag);
+        var tipAng = baseOutAng + ((cfg.tailAngle || 0) * Math.PI / 180.0);
+        var pTip = [pMid[0] + tailLen * Math.cos(tipAng), pMid[1] + tailLen * Math.sin(tipAng)];
+
+        var span = widSlider / 100.0;
+        var uA = ((uMid - span * 0.5) % 1 + 1) % 1;
+        var uB = (uMid + span * 0.5) % 1;
+
+        if (isSplicedTail) {
+            var hLo = 0.0004, hHi = 0.18;
+            for (var bs = 0; bs < 12; bs++) {
+                var hMid = (hLo + hHi) * 0.5;
+                var pt1 = evaluatePerimeterAtU(refPerimeterSegs, uMid - hMid).point;
+                var pt2 = evaluatePerimeterAtU(refPerimeterSegs, uMid + hMid).point;
+                var chX = pt2[0] - pt1[0], chY = pt2[1] - pt1[1];
+                var chordW = Math.sqrt(chX * chX + chY * chY);
+                var cmX = (pt1[0] + pt2[0]) * 0.5, cmY = (pt1[1] + pt2[1]) * 0.5;
+                var tvX = pTip[0] - cmX, tvY = pTip[1] - cmY;
+                var tvL = Math.sqrt(tvX * tvX + tvY * tvY) || 1;
+                var perpW = Math.abs(chX * (tvY / tvL) - chY * (tvX / tvL));
+                var effW  = Math.max(perpW, chordW * 0.65);
+                if (effW < targetTailWidthPx && chordW < maxTailChordPx) hLo = hMid;
+                else hHi = hMid;
+            }
+            var solvedHalf = (hLo + hHi) * 0.5;
+            span = solvedHalf * 2.0;
+            uA = ((uMid - solvedHalf) % 1 + 1) % 1;
+            uB = (uMid + solvedHalf) % 1;
+        }
+
+        var prebuiltOpenChain = null;
+        if (isTailFirstGeom) {
+            if (isSplicedTail) {
+                prebuiltOpenChain = buildCloudOrExplosionSegments(basePerimeterSegs, cfg, uB, 1.0 - span);
+                segs = prebuiltOpenChain;
+            } else {
+                segs = buildCloudOrExplosionSegments(basePerimeterSegs, cfg, 0.0, 1.0);
+            }
+        }
+
+        var bodyShape = null;
+        var extraShapes = [];
+
+        if (tailStyle === "none") {
+            bodyShape = segmentsToClosedShapeData(segs);
+        } else if (tailStyle === "line") {
+            bodyShape = segmentsToClosedShapeData(segs);
+            extraShapes.push({
+                name: "Tail Line",
+                shapeData: { vertices: [pMid, pTip], inTangents: [[0, 0], [0, 0]], outTangents: [[0, 0], [0, 0]], closed: false },
+                filled: false, stroked: true, isLine: true
+            });
+        } else if (tailStyle === "triangle") {
+            var bodySub = prebuiltOpenChain ? prebuiltOpenChain : extractSubpathBetweenU(segs, uB, uA);
+            var pA = bodySub[bodySub.length - 1].p1;
+            var pB = bodySub[0].p0;
+            bodySub.push({ p0: pA, out0: [0, 0], in1: [0, 0], p1: pTip });
+            bodySub.push({ p0: pTip, out0: [0, 0], in1: [0, 0], p1: pB });
+            bodyShape = segmentsToClosedShapeData(bodySub);
+        } else if (tailStyle === "curved_triangle") {
+            var bodySubC = prebuiltOpenChain ? prebuiltOpenChain : extractSubpathBetweenU(segs, uB, uA);
+            var pAC = bodySubC[bodySubC.length - 1].p1;
+            var pBC = bodySubC[0].p0;
+            var midBase = [(pAC[0] + pBC[0]) * 0.5, (pAC[1] + pBC[1]) * 0.5];
+            var vx = pTip[0] - midBase[0], vy = pTip[1] - midBase[1];
+            var vL = Math.sqrt(vx * vx + vy * vy) || 1;
+            var curveSign = (pTip[0] < 0) ? -1 : 1;
+            var curveVal = clampNum(cfg.tailCurve !== undefined ? cfg.tailCurve : 45, -100, 100, 45) / 100.0;
+            var sideFactor = curveSign * curveVal;
+            var perp = [-vy / vL, vx / vL];
+            var bendMag = vL * 0.34 * sideFactor;
+            var ctrlA = [lerp2D(pAC, pTip, 0.48)[0] + perp[0] * bendMag, lerp2D(pAC, pTip, 0.48)[1] + perp[1] * bendMag];
+            var ctrlB = [lerp2D(pBC, pTip, 0.52)[0] + perp[0] * bendMag * 0.55, lerp2D(pBC, pTip, 0.52)[1] + perp[1] * bendMag * 0.55];
+            bodySubC.push({ p0: pAC, out0: [(ctrlA[0] - pAC[0]) * 0.72, (ctrlA[1] - pAC[1]) * 0.72], in1: [(ctrlA[0] - pTip[0]) * 0.72, (ctrlA[1] - pTip[1]) * 0.72], p1: pTip });
+            bodySubC.push({ p0: pTip, out0: [(ctrlB[0] - pTip[0]) * 0.72, (ctrlB[1] - pTip[1]) * 0.72], in1: [(ctrlB[0] - pBC[0]) * 0.72, (ctrlB[1] - pBC[1]) * 0.72], p1: pBC });
+            bodyShape = segmentsToClosedShapeData(bodySubC);
+        } else if (tailStyle === "lightning") {
+            var bodySubL = prebuiltOpenChain ? prebuiltOpenChain : extractSubpathBetweenU(segs, uB, uA);
+            var pAL = bodySubL[bodySubL.length - 1].p1;
+            var pBL = bodySubL[0].p0;
+            var mbL = [(pAL[0] + pBL[0]) * 0.5, (pAL[1] + pBL[1]) * 0.5];
+            var lx = pTip[0] - mbL[0], ly = pTip[1] - mbL[1];
+            var lLen = Math.sqrt(lx * lx + ly * ly) || 1;
+            var perpL = [-ly / lLen, lx / lLen];
+            var zigDir = (pTip[0] >= 0) ? 1 : -1;
+            var baseHalf = Math.max(4, dist2D(pAL, pBL) * 0.5);
+            var zAmp = Math.max(baseHalf * 0.9, lLen * 0.22);
+            var j1A = [lerp2D(mbL, pTip, 0.42)[0] + perpL[0] * zAmp * zigDir + perpL[0] * baseHalf * 0.35, lerp2D(mbL, pTip, 0.42)[1] + perpL[1] * zAmp * zigDir + perpL[1] * baseHalf * 0.35];
+            var j2A = [lerp2D(mbL, pTip, 0.56)[0] - perpL[0] * zAmp * 0.7 * zigDir + perpL[0] * baseHalf * 0.2, lerp2D(mbL, pTip, 0.56)[1] - perpL[1] * zAmp * 0.7 * zigDir + perpL[1] * baseHalf * 0.2];
+            var j1B = [lerp2D(mbL, pTip, 0.46)[0] + perpL[0] * zAmp * zigDir - perpL[0] * baseHalf * 0.35, lerp2D(mbL, pTip, 0.46)[1] + perpL[1] * zAmp * zigDir - perpL[1] * baseHalf * 0.35];
+            var j2B = [lerp2D(mbL, pTip, 0.60)[0] - perpL[0] * zAmp * 0.7 * zigDir - perpL[0] * baseHalf * 0.2, lerp2D(mbL, pTip, 0.60)[1] - perpL[1] * zAmp * 0.7 * zigDir - perpL[1] * baseHalf * 0.2];
+            bodySubL.push({ p0: pAL,  out0: [0,0], in1: [0,0], p1: j1A });
+            bodySubL.push({ p0: j1A,  out0: [0,0], in1: [0,0], p1: j2A });
+            bodySubL.push({ p0: j2A,  out0: [0,0], in1: [0,0], p1: pTip });
+            bodySubL.push({ p0: pTip, out0: [0,0], in1: [0,0], p1: j2B });
+            bodySubL.push({ p0: j2B,  out0: [0,0], in1: [0,0], p1: j1B });
+            bodySubL.push({ p0: j1B,  out0: [0,0], in1: [0,0], p1: pBL });
+            bodyShape = segmentsToClosedShapeData(bodySubL);
+        } else if (tailStyle === "clouds") {
+            bodyShape = segmentsToClosedShapeData(segs);
+            var nC = 3;
+            var radii = [Math.max(4, minBoxDim * 0.085), Math.max(3, minBoxDim * 0.06), Math.max(2.5, minBoxDim * 0.038)];
+            var fracs = [0.22, 0.56, 0.88];
+            for (var ci = 0; ci < nC; ci++) {
+                var cPos = lerp2D(pMid, pTip, fracs[ci]);
+                extraShapes.push({
+                    name: "Thought Cloud " + (ci + 1),
+                    shapeData: circleShapeData(cPos[0], cPos[1], radii[ci]),
+                    filled: true, stroked: true, strokeScale: Math.max(0.55, 1.0 - ci * 0.14), isLine: false
+                });
+            }
+        } else {
+            bodyShape = segmentsToClosedShapeData(segs);
+        }
+
+        // Compute exact bounding box of bodyShape + extraShapes for zero-shift precomp & chat alignment
+        var minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+        function scanShapeBounds(sd) {
+            if (!sd || !sd.vertices) return;
+            for (var i = 0; i < sd.vertices.length; i++) {
+                var vx = sd.vertices[i][0], vy = sd.vertices[i][1];
+                if (vx < minX) minX = vx;
+                if (vx > maxX) maxX = vx;
+                if (vy < minY) minY = vy;
+                if (vy > maxY) maxY = vy;
+                if (sd.inTangents && sd.inTangents[i]) {
+                    var ix = vx + sd.inTangents[i][0] * 0.65, iy = vy + sd.inTangents[i][1] * 0.65;
+                    if (ix < minX) minX = ix; if (ix > maxX) maxX = ix;
+                    if (iy < minY) minY = iy; if (iy > maxY) maxY = iy;
+                }
+                if (sd.outTangents && sd.outTangents[i]) {
+                    var ox = vx + sd.outTangents[i][0] * 0.65, oy = vy + sd.outTangents[i][1] * 0.65;
+                    if (ox < minX) minX = ox; if (ox > maxX) maxX = ox;
+                    if (oy < minY) minY = oy; if (oy > maxY) maxY = oy;
+                }
+            }
+        }
+        scanShapeBounds(bodyShape);
+        for (var ei = 0; ei < extraShapes.length; ei++) {
+            scanShapeBounds(extraShapes[ei].shapeData);
+        }
+        if (minX > maxX) { minX = -paddedBoxW * 0.5; maxX = paddedBoxW * 0.5; minY = -paddedBoxH * 0.5; maxY = paddedBoxH * 0.5; }
+
+        return {
+            bodyShape: bodyShape,
+            extraShapes: extraShapes,
+            tipPt: pTip,
+            hasTailLead: (tailStyle === "triangle" || tailStyle === "curved_triangle" || tailStyle === "lightning"),
+            bounds: { minX: minX, maxX: maxX, minY: minY, maxY: maxY }
+        };
+    }
+
+    function populateVectorGroup(rootContents, groupName, shapeData, cfg, opts) {
+        var grp = rootContents.addProperty("ADBE Vector Group");
+        grp.name = groupName;
+        var gContents = grp.property("Contents") || grp.property("ADBE Vectors Group");
+
+        var pathGroup = gContents.addProperty("ADBE Vector Shape - Group");
+        var shapeObj = new ShapeClass();
+        shapeObj.vertices = shapeData.vertices;
+        shapeObj.inTangents = shapeData.inTangents;
+        shapeObj.outTangents = shapeData.outTangents;
+        shapeObj.closed = Boolean(shapeData.closed);
+
+        var pathProp = pathGroup.property("Path") || pathGroup.property("ADBE Vector Shape");
+        pathProp.setValue(shapeObj);
+
+        var wantFill = (opts && opts.filled !== undefined) ? opts.filled : cfg.fillEnabled;
+        if (wantFill && cfg.fillEnabled) {
+            var fillProp = gContents.addProperty("ADBE Vector Graphic - Fill");
+            var fRgb = hexToRgb(cfg.fillColor);
+            var cProp = fillProp.property("Color") || fillProp.property("ADBE Vector Fill Color");
+            if (cProp) cProp.setValue([fRgb[0], fRgb[1], fRgb[2], 1]);
+            var fOp = fillProp.property("Opacity") || fillProp.property("ADBE Vector Fill Opacity");
+            if (fOp) fOp.setValue(clampNum(cfg.fillOpacity, 0, 100, 100));
+        }
+
+        var isLineOnly = Boolean(opts && opts.isLine);
+        var sScale = (opts && opts.strokeScale) ? opts.strokeScale : 1.0;
+        var effStrokeStyle = cfg.strokeStyle || "solid";
+        if (isLineOnly && effStrokeStyle === "none") effStrokeStyle = "solid";
+
+        if (effStrokeStyle !== "none") {
+            var strokeProp = gContents.addProperty("ADBE Vector Graphic - Stroke");
+            var sRgb = hexToRgb(cfg.strokeColor);
+            var scProp = strokeProp.property("Color") || strokeProp.property("ADBE Vector Stroke Color");
+            if (scProp) scProp.setValue([sRgb[0], sRgb[1], sRgb[2], 1]);
+
+            var useRoundJoin = (cfg.geometry === "rounded" || cfg.geometry === "cloud" || cfg.tailStyle === "curved_triangle" || effStrokeStyle === "dotted" || cfg.animStyle === "sparse_dotted");
+            try {
+                var lcProp = strokeProp.property("Line Cap") || strokeProp.property("ADBE Vector Stroke Line Cap");
+                if (lcProp) lcProp.setValue(2);
+                var ljProp = strokeProp.property("Line Join") || strokeProp.property("ADBE Vector Stroke Line Join");
+                if (ljProp) ljProp.setValue(useRoundJoin ? 2 : 1);
+            } catch (eCap) {}
+
+            var swProp = strokeProp.property("Stroke Width") || strokeProp.property("ADBE Vector Stroke Width");
+            if (effStrokeStyle === "solid") {
+                if (swProp) swProp.setValue(Math.max(0.5, (cfg.strokeWidth || 4) * sScale));
+            } else if (effStrokeStyle === "variable") {
+                var minW = Math.min(cfg.strokeMinWidth || 2, cfg.strokeMaxWidth || 7) * sScale;
+                var maxW = Math.max(cfg.strokeMinWidth || 2, cfg.strokeMaxWidth || 7) * sScale;
+                if (maxW < 0.5) maxW = 0.5;
+                if (swProp) swProp.setValue(maxW);
+                var ratioPct = Math.max(0, Math.min(100, (minW / maxW) * 100));
+                try {
+                    var taper = strokeProp.taper || strokeProp.property("ADBE Vector Taper") || strokeProp.property("Taper");
+                    if (taper) {
+                        var pSL = taper.startLength || taper.property("ADBE Vector Taper Start Length");
+                        var pEL = taper.endLength   || taper.property("ADBE Vector Taper End Length");
+                        var pSW = taper.startWidth  || taper.property("ADBE Vector Taper Start Width");
+                        var pEW = taper.endWidth    || taper.property("ADBE Vector Taper End Width");
+                        if (isLineOnly) {
+                            if (pSL) pSL.setValue(0); if (pEL) pEL.setValue(100);
+                            if (pSW) pSW.setValue(100); if (pEW) pEW.setValue(ratioPct);
+                        } else {
+                            if (pSL) pSL.setValue(50); if (pEL) pEL.setValue(50);
+                            if (pSW) pSW.setValue(ratioPct); if (pEW) pEW.setValue(ratioPct);
+                        }
+                    }
+                } catch (eTaper) {}
+            } else if (effStrokeStyle === "dotted") {
+                var dotW = Math.max(1, (cfg.strokeWidth || 4) * sScale);
+                if (swProp) swProp.setValue(dotW);
+                try {
+                    var dashes = strokeProp.dashes || strokeProp.property("ADBE Vector Stroke Dashes");
+                    if (dashes && typeof dashes.addProperty === "function") {
+                        var d1 = dashes.addProperty("ADBE Vector Stroke Dash 1");
+                        if (d1) d1.setValue(Math.max(0.5, dotW * 0.25));
+                        var g1 = dashes.addProperty("ADBE Vector Stroke Gap 1");
+                        if (g1) g1.setValue(Math.max(dotW * 1.6, (cfg.dotGap || 12) * sScale));
+                    }
+                } catch (eDash) {}
+            }
+
+            if (cfg.animStyle === "sparse_dotted" && effStrokeStyle !== "dotted") {
+                try {
+                    var dashesA = strokeProp.dashes || strokeProp.property("ADBE Vector Stroke Dashes");
+                    if (dashesA && typeof dashesA.addProperty === "function") {
+                        var da1 = dashesA.property("ADBE Vector Stroke Dash 1") || dashesA.addProperty("ADBE Vector Stroke Dash 1");
+                        if (da1) da1.setValue(180);
+                        var ga1 = dashesA.property("ADBE Vector Stroke Gap 1") || dashesA.addProperty("ADBE Vector Stroke Gap 1");
+                        if (ga1) ga1.setValue(0);
+                    }
+                } catch (eDashA) {}
+            }
+        }
+        return grp;
+    }
+
+    // =========================================================================
+    // 7. CHAT SCREEN, SCROLL & BUBBLE ANIMATION EXPRESSIONS
+    // =========================================================================
+    function computeScreenRectData(w, h, r) {
+        var hw = w / 2, hh = h / 2;
+        var rad = Math.max(0, Math.min(r, hw, hh));
+        var k = 0.55228475 * rad;
+        if (rad <= 0.5) {
+            return {
+                v: [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]],
+                i: [[0,0],[0,0],[0,0],[0,0]],
+                o: [[0,0],[0,0],[0,0],[0,0]]
+            };
+        }
+        return {
+            v: [
+                [-hw + rad, -hh], [hw - rad, -hh],
+                [hw, -hh + rad],  [hw, hh - rad],
+                [hw - rad, hh],   [-hw + rad, hh],
+                [-hw, hh - rad],  [-hw, -hh + rad]
+            ],
+            i: [[-k, 0], [0, 0], [0, -k], [0, 0], [k, 0], [0, 0], [0, k], [0, 0]],
+            o: [[0, 0], [k, 0], [0, 0], [0, k], [0, 0], [-k, 0], [0, 0], [0, -k]]
+        };
     }
 
     var SCREEN_PATH_EXPR = [
         "try {",
-        "    var ctrl = thisComp.layer('Chat_Master_Controller');",
-        "    var w = Math.max(100, ctrl.effect('Screen Width')('Slider'));",
-        "    var h = Math.max(100, ctrl.effect('Screen Height')('Slider'));",
-        "    var r = Math.max(0, ctrl.effect('Screen Corner Radius')('Slider'));",
-        "    r = Math.min(r, w / 2, h / 2);",
-        "    var k = 0.55228475;",
-        "    var kr = r * k;",
-        "    var hw = w / 2;",
-        "    var hh = h / 2;",
-        "    var v = [[-hw+r,-hh],[hw-r,-hh],[hw,-hh+r],[hw,hh-r],[hw-r,hh],[-hw+r,hh],[-hw,hh-r],[-hw,-hh+r]];",
-        "    var i = [[-kr,0],[0,0],[0,-kr],[0,0],[kr,0],[0,0],[0,kr],[0,0]];",
-        "    var o = [[0,0],[kr,0],[0,0],[0,kr],[0,0],[-kr,0],[0,0],[0,-kr]];",
-        "    createPath(v, i, o, true);",
+        "  var ctrl = thisComp.layer('Chat_Master_Controller');",
+        "  var w = Math.max(120, ctrl.effect('Screen Width')('Slider'));",
+        "  var h = Math.max(160, ctrl.effect('Screen Height')('Slider'));",
+        "  var r = Math.max(0, Math.min(ctrl.effect('Screen Corner Radius')('Slider'), w/2, h/2));",
+        "  var hw = w/2; var hh = h/2; var k = 0.55228475 * r;",
+        "  if (r <= 0.5) {",
+        "    createPath([[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]], [], [], true);",
+        "  } else {",
+        "    createPath([[-hw+r,-hh],[hw-r,-hh],[hw,-hh+r],[hw,hh-r],[hw-r,hh],[-hw+r,hh],[-hw,hh-r],[-hw,-hh+r]], [[-k,0],[0,0],[0,-k],[0,0],[k,0],[0,0],[0,k],[0,0]], [[0,0],[k,0],[0,0],[0,k],[0,0],[-k,0],[0,0],[0,-k]], true);",
+        "  }",
         "} catch(e) { value; }"
     ].join("\n");
 
     var SCREEN_OPACITY_EXPR = [
         "try {",
-        "    var ctrl = thisComp.layer('Chat_Master_Controller');",
-        "    var vis = ctrl.effect('Show Chat Screen')('Checkbox') == 1;",
-        "    var op = Math.max(0, Math.min(100, ctrl.effect('Screen Opacity')('Slider')));",
-        "    vis ? op : 0;",
+        "  var ctrl = thisComp.layer('Chat_Master_Controller');",
+        "  var show = ctrl.effect('Show Chat Screen')('Checkbox');",
+        "  var op = ctrl.effect('Screen Opacity')('Slider');",
+        "  show ? Math.max(0, Math.min(100, op)) : 0;",
         "} catch(e) { value; }"
     ].join("\n");
 
-    function buildScrollControllerExpr(bubbleScheduleMeta) {
-        // bubbleScheduleMeta: [{ startTime: 0.25, bottomEdgeRelTop: 140 }, ...]
-        var startsArr = [];
-        var bottomsArr = [];
-        for (var i = 0; i < bubbleScheduleMeta.length; i++) {
-            startsArr.push(bubbleScheduleMeta[i].startTime);
-            bottomsArr.push(Math.round(bubbleScheduleMeta[i].bottomEdgeRelTop));
-        }
+    function buildScrollControllerExpr(scrollMeta) {
+        var metaJson = JSONSafe.stringify(scrollMeta, false);
         return [
             "try {",
-            "    var ctrl = thisComp.layer('Chat_Master_Controller');",
-            "    var autoScroll = ctrl.effect('Auto Scroll on Overflow')('Checkbox') == 1;",
-            "    var manualOffset = ctrl.effect('Manual Scroll Offset Y')('Slider');",
-            "    var screenH = ctrl.effect('Screen Height')('Slider');",
-            "    var screenPad = ctrl.effect('Screen Inner Padding')('Slider');",
-            "    var smoothFrames = Math.max(1, ctrl.effect('Scroll Smoothness (frames)')('Slider'));",
-            "    var dur = smoothFrames * thisComp.frameDuration;",
-            "    var viewportH = Math.max(100, screenH - 2 * screenPad);",
-            "    var starts = [" + startsArr.join(",") + "];",
-            "    var bottoms = [" + bottomsArr.join(",") + "];",
-            "    var scrollY = 0;",
-            "    if (autoScroll && starts.length > 0) {",
-            "        var prevScroll = 0;",
-            "        for (var i = 0; i < starts.length; i++) {",
-            "            var targetScroll = Math.max(0, bottoms[i] - viewportH);",
-            "            if (time >= starts[i]) {",
-            "                var elapsed = time - starts[i];",
-            "                if (elapsed < dur && dur > 0) {",
-            "                    var p = elapsed / dur;",
-            "                    var ease = 1 - Math.pow(1 - p, 3);",
-            "                    scrollY = prevScroll + (targetScroll - prevScroll) * ease;",
-            "                } else {",
-            "                    scrollY = targetScroll;",
-            "                }",
-            "                prevScroll = targetScroll;",
-            "            }",
-            "        }",
+            "  var ctrl = thisComp.layer('Chat_Master_Controller');",
+            "  var autoSc = ctrl.effect('Auto Scroll on Overflow')('Checkbox');",
+            "  var h = Math.max(160, ctrl.effect('Screen Height')('Slider'));",
+            "  var pad = Math.max(0, ctrl.effect('Screen Inner Padding')('Slider'));",
+            "  var smoothFrames = Math.max(1, ctrl.effect('Scroll Smoothness (frames)')('Slider'));",
+            "  var manualY = ctrl.effect('Manual Scroll Offset Y')('Slider');",
+            "  var dur = smoothFrames * thisComp.frameDuration;",
+            "  var innerH = Math.max(60, h - 2 * pad);",
+            "  var meta = " + metaJson + ";",
+            "  var scrollY = 0;",
+            "  if (autoSc) {",
+            "    var prevTarget = 0;",
+            "    for (var i = 0; i < meta.length; i++) {",
+            "      var st = meta[i].startTime;",
+            "      var target = Math.max(0, meta[i].bottomEdgeRelTop - innerH);",
+            "      if (time >= st) {",
+            "        var p = Math.min(1, (time - st) / dur);",
+            "        var eOut = 1 - Math.pow(1 - p, 3);",
+            "        scrollY = prevTarget + (target - prevTarget) * eOut;",
+            "        prevTarget = target;",
+            "      } else { break; }",
             "    }",
-            "    [0, -scrollY + manualOffset, 0];",
+            "  }",
+            "  [0, -scrollY + manualY];",
             "} catch(e) { value; }"
         ].join("\n");
     }
 
-    function buildBubbleOpacityExpr(bubbleH, bubbleW) {
-        var bH = Math.round(bubbleH || 100);
+    function buildBubbleClipOpacityExpr(bubbleH) {
         return [
             "try {",
-            "    var ctrl = thisComp.layer('Chat_Master_Controller');",
-            "    var useMask = true;",
-            "    try { useMask = ctrl.effect('Use Screen as Mask')('Checkbox') == 1; } catch(e) {",
-            "        try { useMask = ctrl.effect('Clip Bubbles Outside Screen')('Checkbox') == 1; } catch(e2) { useMask = true; }",
-            "    }",
-            "    if (!useMask) {",
-            "        100;",
-            "    } else {",
-            "        var screenH = ctrl.effect('Screen Height')('Slider');",
-            "        var scrollPos = thisComp.layer('Chat_Scroll_Controller').transform.position;",
-            "        var relY = transform.position[1] + scrollPos[1];",
-            "        var bH = " + bH + ";",
-            "        var topEdge = relY - bH / 2;",
-            "        var botEdge = relY + bH / 2;",
-            "        var halfH = screenH / 2;",
-            "        if (topEdge >= halfH || botEdge <= -halfH) {",
-            "            0;",
-            "        } else if (topEdge < -halfH) {",
-            "            var vis = botEdge - (-halfH);",
-            "            Math.max(0, Math.min(100, (vis / Math.max(1, bH)) * 100));",
-            "        } else if (botEdge > halfH) {",
-            "            var vis = halfH - topEdge;",
-            "            Math.max(0, Math.min(100, (vis / Math.max(1, bH)) * 100));",
-            "        } else {",
-            "            100;",
-            "        }",
-            "    }",
-            "} catch(e) { 100; }"
+            "  var mCtrl = thisComp.layer('Chat_Master_Controller');",
+            "  var sCtrl = thisComp.layer('Chat_Scroll_Controller');",
+            "  var clip = mCtrl.effect('Clip Bubbles Outside Screen')('Checkbox');",
+            "  var useMask = mCtrl.effect('Use Screen as Mask')('Checkbox');",
+            "  if (!clip && !useMask) { value; }",
+            "  else {",
+            "    var h = mCtrl.effect('Screen Height')('Slider');",
+            "    var pad = useMask ? 0 : mCtrl.effect('Screen Inner Padding')('Slider');",
+            "    var scrollY = sCtrl.transform.position[1];",
+            "    var curY = transform.position[1] + scrollY;",
+            "    var halfH = " + (bubbleH * 0.5).toFixed(2) + ";",
+            "    var topLimit = -h/2 + pad;",
+            "    var botLimit = h/2 - pad;",
+            "    if (curY + halfH < topLimit - 10 || curY - halfH > botLimit + 10) 0;",
+            "    else if (curY - halfH < topLimit) Math.max(0, Math.min(100, ((curY + halfH - topLimit) / (halfH * 2)) * 100));",
+            "    else value;",
+            "  }",
+            "} catch(e) { value; }"
         ].join("\n");
     }
 
-    var PATH_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var txt = thisComp.layer('Message_Text');",
-        "var pad = ctrl.effect('Inner Padding')('Slider');",
-        "var r = ctrl.effect('Corner Radius')('Slider');",
-        "var showTail = ctrl.effect('Show Tail')('Checkbox') == 1;",
-        "var isSent = ctrl.effect('Is Sent (Right)')('Checkbox') == 1;",
-        "var tailStyle = Math.round(ctrl.effect('Tail Style (1=iOS,2=WA,3=None)')('Slider'));",
-        "var showTime = ctrl.effect('Show Timecode')('Checkbox') == 1;",
-        "var showStat = ctrl.effect('Show Status')('Checkbox') == 1;",
-        "var fs = ctrl.effect('Text Size')('Slider');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var rect = txt.sourceRectAtTime(Math.max(startT + 5, time), false);",
-        "var extraH = (showTime || (showStat && isSent)) ? Math.max(Math.round(fs * 0.90), 18) : 0;",
-        "var minW = (showTime || (showStat && isSent)) ? Math.round(fs * 4.5) : Math.round(fs * 2.2);",
-        "var w = Math.max(rect.width + pad * 2, minW);",
-        "var h = Math.max(rect.height + pad * 2 + extraH, Math.round(fs + pad * 1.6));",
-        "r = Math.min(r, w / 2, h / 2);",
-        "var k = 0.55228475;",
-        "var kr = r * k;",
-        "var v = [], i = [], o = [];",
-        "if (!showTail || tailStyle == 3) {",
-        "    v = [[r,0],[w-r,0],[w,r],[w,h-r],[w-r,h],[r,h],[0,h-r],[0,r]];",
-        "    i = [[-kr,0],[0,0],[0,-kr],[0,0],[kr,0],[0,0],[0,kr],[0,0]];",
-        "    o = [[0,0],[kr,0],[0,0],[0,kr],[0,0],[-kr,0],[0,0],[0,-kr]];",
-        "} else if (isSent) {",
-        "    if (tailStyle == 2) {",
-        "        var tw = 12, th = 16;",
-        "        v = [[r,0],[w-r,0],[w,r],[w,h-th],[w+tw,h],[w-r,h],[r,h],[0,h-r],[0,r]];",
-        "        i = [[-kr,0],[0,0],[0,-kr],[0,0],[-2,-4],[4,0],[0,0],[0,kr],[0,0]];",
-        "        o = [[0,0],[kr,0],[0,0],[0,6],[-4,2],[0,0],[-kr,0],[0,0],[0,-kr]];",
-        "    } else {",
-        "        var tw = 10, th = 18;",
-        "        v = [[r,0],[w-r,0],[w,r],[w,h-th],[w+tw,h],[w-r,h],[r,h],[0,h-r],[0,r]];",
-        "        i = [[-kr,0],[0,0],[0,-kr],[0,0],[-2,-6],[5,2],[0,0],[0,kr],[0,0]];",
-        "        o = [[0,0],[kr,0],[0,0],[0,8],[-6,2],[0,0],[-kr,0],[0,0],[0,-kr]];",
-        "    }",
-        "} else {",
-        "    if (tailStyle == 2) {",
-        "        var tw = 12, th = 16;",
-        "        v = [[r,0],[w-r,0],[w,r],[w,h-r],[w-r,h],[0,h],[-tw,h],[0,h-th],[0,r]];",
-        "        i = [[-kr,0],[0,0],[0,-kr],[0,0],[kr,0],[0,0],[4,2],[2,-4],[0,0]];",
-        "        o = [[0,0],[kr,0],[0,0],[0,kr],[0,0],[-4,0],[2,-4],[0,-6],[0,-kr]];",
-        "    } else {",
-        "        var tw = 10, th = 18;",
-        "        v = [[r,0],[w-r,0],[w,r],[w,h-r],[w-r,h],[r,h],[-tw,h],[0,h-th],[0,r]];",
-        "        i = [[-kr,0],[0,0],[0,-kr],[0,0],[kr,0],[0,0],[6,2],[2,-6],[0,0]];",
-        "        o = [[0,0],[kr,0],[0,0],[0,kr],[0,0],[-5,2],[2,-6],[0,-8],[0,-kr]];",
-        "    }",
-        "}",
-        "createPath(v, i, o, true);",
-        "} catch(err) { value; }"
-    ].join("\n");
+    // =========================================================================
+    // 8. CORE AE HELPER & COMIC CHAT GENERATOR
+    // =========================================================================
+    function safeSetExpression(prop, expr) {
+        try {
+            if (prop && prop.canSetExpression) prop.expression = expr;
+        } catch (e) {}
+    }
 
-    var BUBBLE_ANCHOR_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var txt = thisComp.layer('Message_Text');",
-        "var pad = ctrl.effect('Inner Padding')('Slider');",
-        "var isSent = ctrl.effect('Is Sent (Right)')('Checkbox') == 1;",
-        "var showTime = ctrl.effect('Show Timecode')('Checkbox') == 1;",
-        "var showStat = ctrl.effect('Show Status')('Checkbox') == 1;",
-        "var fs = ctrl.effect('Text Size')('Slider');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var rect = txt.sourceRectAtTime(Math.max(startT + 5, time), false);",
-        "var extraH = (showTime || (showStat && isSent)) ? Math.max(Math.round(fs * 0.90), 18) : 0;",
-        "var minW = (showTime || (showStat && isSent)) ? Math.round(fs * 4.5) : Math.round(fs * 2.2);",
-        "var w = Math.max(rect.width + pad * 2, minW);",
-        "var h = Math.max(rect.height + pad * 2 + extraH, Math.round(fs + pad * 1.6));",
-        "isSent ? [w, h] : [0, h];",
-        "} catch(e) { value; }"
-    ].join("\n");
+    function addControl(fxParade, matchName, ctrlName, defaultVal) {
+        var ctrl = fxParade.addProperty(matchName);
+        ctrl.name = ctrlName;
+        var valProp = ctrl.property(1);
+        if (valProp) valProp.setValue(defaultVal);
+        return ctrl;
+    }
 
-    var BUBBLE_POS_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var txt = thisComp.layer('Message_Text');",
-        "var pad = ctrl.effect('Inner Padding')('Slider');",
-        "var isSent = ctrl.effect('Is Sent (Right)')('Checkbox') == 1;",
-        "var showTime = ctrl.effect('Show Timecode')('Checkbox') == 1;",
-        "var showStat = ctrl.effect('Show Status')('Checkbox') == 1;",
-        "var fs = ctrl.effect('Text Size')('Slider');",
-        "var trackW = 0; try { trackW = ctrl.effect('Chat Track Width')('Slider'); } catch(e){}",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var rect = txt.sourceRectAtTime(Math.max(startT + 5, time), false);",
-        "var extraH = (showTime || (showStat && isSent)) ? Math.max(Math.round(fs * 0.90), 18) : 0;",
-        "var minW = (showTime || (showStat && isSent)) ? Math.round(fs * 4.5) : Math.round(fs * 2.2);",
-        "var w = Math.max(rect.width + pad * 2, minW);",
-        "var h = Math.max(rect.height + pad * 2 + extraH, Math.round(fs + pad * 1.6));",
-        "if (trackW > 0) {",
-        "    isSent ? [trackW / 2, h / 2] : [-trackW / 2, h / 2];",
-        "} else {",
-        "    isSent ? [w / 2, h / 2] : [-w / 2, h / 2];",
-        "}",
-        "} catch(e) { value; }"
-    ].join("\n");
+    function getLayer(comp, nameOrIdx) {
+        try { return comp.layer(nameOrIdx); } catch (e) { return null; }
+    }
 
-    var BUBBLE_GROW_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "if (localT < 0) {",
-        "    [0, 0];",
-        "} else {",
-        "    var doAnim = ctrl.effect('Entrance Animation')('Checkbox') == 1;",
-        "    var durFrames = Math.max(1, ctrl.effect('Grow Duration (frames)')('Slider'));",
-        "    var dur = durFrames * thisComp.frameDuration;",
-        "    if (!doAnim) {",
-        "        value;",
-        "    } else if (localT < dur) {",
-        "        var p = localT / dur;",
-        "        var c1 = 1.70158;",
-        "        var c3 = c1 + 1;",
-        "        var s = 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2);",
-        "        [value[0] * s, value[1] * s];",
-        "    } else {",
-        "        value;",
-        "    }",
-        "}",
-        "} catch(e) { value; }"
-    ].join("\n");
+    function getCompLayerCount(comp) {
+        if (!comp) return 0;
+        if (typeof comp.numLayers === "number") return comp.numLayers;
+        if (comp.layers && typeof comp.layers.length === "number") return comp.layers.length;
+        return 0;
+    }
 
-    var BUBBLE_OPACITY_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "if (localT < 0) {",
-        "    0;",
-        "} else {",
-        "    var doAnim = ctrl.effect('Entrance Animation')('Checkbox') == 1;",
-        "    var durFrames = Math.max(1, ctrl.effect('Grow Duration (frames)')('Slider'));",
-        "    var dur = Math.min(durFrames * 0.6, 8) * thisComp.frameDuration;",
-        "    if (!doAnim) {",
-        "        100;",
-        "    } else {",
-        "        linear(localT, 0, dur, 0, 100);",
-        "    }",
-        "}",
-        "} catch(e) { value; }"
-    ].join("\n");
+    function removeExistingChatRig(comp) {
+        try {
+            var count = getCompLayerCount(comp);
+            for (var i = count; i >= 1; i--) {
+                var lyr = getLayer(comp, i);
+                var nm = (lyr && lyr.name) ? lyr.name : "";
+                if (
+                    nm === "Chat_Master_Controller" ||
+                    nm === "Chat_Scroll_Controller" ||
+                    nm === "Chat_Screen_BG" ||
+                    nm.indexOf("bubble_") === 0
+                ) {
+                    try { lyr.remove(); } catch (eRem) {}
+                }
+            }
+        } catch (e) {}
+    }
 
-    var DYNAMIC_WRAP_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "var doWrap = ctrl.effect('Auto Wrap Text')('Checkbox') == 1;",
-        "var doAnim = ctrl.effect('Entrance Animation')('Checkbox') == 1;",
-        "var speed = ctrl.effect('Typewriter Speed')('Slider');",
-        "var growFrames = ctrl.effect('Grow Duration (frames)')('Slider');",
-        "var wrapped = value.toString();",
-        "if (localT >= 0 && doAnim && speed > 0) {",
-        "    var delay = (growFrames * 0.45) * thisComp.frameDuration;",
-        "    var t = Math.max(0, localT - delay);",
-        "    var count = Math.floor(t * speed);",
-        "    wrapped.substring(0, count);",
-        "} else {",
-        "    wrapped;",
-        "}",
-        "} catch(e) { value; }"
-    ].join("\n");
+    function buildEffectiveMsgConfig(hdr, msgItem, stateColors) {
+        var isSent = (msgItem.direction === "sent");
+        var ov = msgItem.balloonOverride || {};
+        var cfg = {
+            geometry: ov.geometry || hdr.geometry || "rounded",
+            padX: (ov.padX !== undefined) ? ov.padX : (hdr.padX !== undefined ? hdr.padX : 26),
+            padY: (ov.padY !== undefined) ? ov.padY : (hdr.padY !== undefined ? hdr.padY : 18),
+            cornerRadius: (ov.cornerRadius !== undefined) ? ov.cornerRadius : (hdr.cornerRadius !== undefined ? hdr.cornerRadius : 22),
+            electricPoint: (ov.electricPoint !== undefined) ? ov.electricPoint : (hdr.electricPoint !== undefined ? hdr.electricPoint : 58),
+            electricSkew: (ov.electricSkew !== undefined) ? ov.electricSkew : (hdr.electricSkew !== undefined ? hdr.electricSkew : -22),
+            cloudPuffs: (ov.cloudPuffs !== undefined) ? ov.cloudPuffs : (hdr.cloudPuffs !== undefined ? hdr.cloudPuffs : 12),
+            cloudDepth: (ov.cloudDepth !== undefined) ? ov.cloudDepth : (hdr.cloudDepth !== undefined ? hdr.cloudDepth : 42),
+            cloudWidthRand: (ov.cloudWidthRand !== undefined) ? ov.cloudWidthRand : (hdr.cloudWidthRand !== undefined ? hdr.cloudWidthRand : 20),
+            spikeCount: (ov.spikeCount !== undefined) ? ov.spikeCount : (hdr.spikeCount !== undefined ? hdr.spikeCount : 16),
+            spikeDepth: (ov.spikeDepth !== undefined) ? ov.spikeDepth : (hdr.spikeDepth !== undefined ? hdr.spikeDepth : 75),
+            spikeWidthRand: (ov.spikeWidthRand !== undefined) ? ov.spikeWidthRand : (hdr.spikeWidthRand !== undefined ? hdr.spikeWidthRand : 25),
+            wobblyWaves: (ov.wobblyWaves !== undefined) ? ov.wobblyWaves : (hdr.wobblyWaves !== undefined ? hdr.wobblyWaves : 0),
+            wobblyDepth: (ov.wobblyDepth !== undefined) ? ov.wobblyDepth : (hdr.wobblyDepth !== undefined ? hdr.wobblyDepth : 0),
+            wobblyWidthRand: (ov.wobblyWidthRand !== undefined) ? ov.wobblyWidthRand : (hdr.wobblyWidthRand !== undefined ? hdr.wobblyWidthRand : 65),
+            tailStyle: msgItem.showTail ? (ov.tailStyle || hdr.tailStyle || "curved_triangle") : "none",
+            tailPosition: isSent ? 38 : 62,
+            tailLength: (ov.tailLength !== undefined) ? ov.tailLength : (hdr.tailLength !== undefined ? hdr.tailLength : 36),
+            tailStartWidth: (ov.tailStartWidth !== undefined) ? ov.tailStartWidth : (hdr.tailStartWidth !== undefined ? hdr.tailStartWidth : 2.4),
+            tailAngle: (ov.tailAngle !== undefined) ? ov.tailAngle : (hdr.tailAngle !== undefined ? hdr.tailAngle : 12),
+            tailCurve: (ov.tailCurve !== undefined) ? ov.tailCurve : (hdr.tailCurve !== undefined ? hdr.tailCurve : 45),
+            fillEnabled: (ov.fillEnabled !== undefined) ? ov.fillEnabled : (hdr.fillEnabled !== false),
+            fillColor: ov.fillColor || rgbToHex(isSent ? stateColors.sentFill : stateColors.receivedFill),
+            fillOpacity: (ov.fillOpacity !== undefined) ? ov.fillOpacity : (hdr.fillOpacity !== undefined ? hdr.fillOpacity : 100),
+            strokeStyle: ov.strokeStyle || hdr.strokeStyle || "solid",
+            strokeColor: ov.strokeColor || rgbToHex(isSent ? stateColors.sentStroke : stateColors.receivedStroke),
+            strokeWidth: (ov.strokeWidth !== undefined) ? ov.strokeWidth : (hdr.strokeWidth !== undefined ? hdr.strokeWidth : 4),
+            strokeMinWidth: (ov.strokeMinWidth !== undefined) ? ov.strokeMinWidth : (hdr.strokeMinWidth !== undefined ? hdr.strokeMinWidth : 2),
+            strokeMaxWidth: (ov.strokeMaxWidth !== undefined) ? ov.strokeMaxWidth : (hdr.strokeMaxWidth !== undefined ? hdr.strokeMaxWidth : 7),
+            dotGap: (ov.dotGap !== undefined) ? ov.dotGap : (hdr.dotGap !== undefined ? hdr.dotGap : 12),
+            animStyle: ov.animStyle || hdr.animStyle || "clementine",
+            enableIn: (ov.enableIn !== undefined) ? ov.enableIn : (hdr.enableIn !== false),
+            inTime: (ov.inTime !== undefined) ? ov.inTime : (hdr.inTime !== undefined ? hdr.inTime : 0.45),
+            enableOut: (ov.enableOut !== undefined) ? ov.enableOut : Boolean(hdr.enableOut),
+            outTime: (ov.outTime !== undefined) ? ov.outTime : (hdr.outTime !== undefined ? hdr.outTime : 0.45),
+            readTime: (ov.readTime !== undefined) ? ov.readTime : (hdr.readTime !== undefined ? hdr.readTime : 2.0),
+            textColor: ov.textColor || rgbToHex(isSent ? stateColors.sentText : stateColors.receivedText),
+            timeColor: ov.timeColor || rgbToHex(isSent ? stateColors.sentTime : stateColors.receivedTime),
+            seed: sanitizeSeedNumber((hdr.seed || 48271) + msgItem.index * 7919, 48271)
+        };
+        return cfg;
+    }
 
-    var TIMECODE_POS_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var txt = thisComp.layer('Message_Text');",
-        "var pad = ctrl.effect('Inner Padding')('Slider');",
-        "var isSent = ctrl.effect('Is Sent (Right)')('Checkbox') == 1;",
-        "var showTime = ctrl.effect('Show Timecode')('Checkbox') == 1;",
-        "var showStat = ctrl.effect('Show Status')('Checkbox') == 1;",
-        "var fs = ctrl.effect('Text Size')('Slider');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var rect = txt.sourceRectAtTime(Math.max(startT + 5, time), false);",
-        "var extraH = (showTime || (showStat && isSent)) ? Math.round(fs * 0.68) : 0;",
-        "var minW = (showTime || (showStat && isSent)) ? Math.round(fs * 4.5) : Math.round(fs * 2.2);",
-        "var w = Math.max(rect.width + pad * 2, minW);",
-        "var h = Math.max(rect.height + pad * 2 + extraH, Math.round(fs + pad * 1.6));",
-        "var statusOffset = (showStat && isSent) ? Math.round(fs * 1.05) : 0;",
-        "[w - pad * 0.55 - statusOffset, h - Math.max(6, Math.round(pad * 0.42))];",
-        "} catch(e) { value; }"
-    ].join("\n");
+    function applyComicBalloonAnimations(comp, textLayer, balloonLayer, cfg, startTime, charCount, roviLayer) {
+        var anim = cfg.animStyle || "none";
+        var inDur = cfg.enableIn ? Math.max(0.05, cfg.inTime || 0.45) : 0;
+        var outDur = cfg.enableOut ? Math.max(0.05, cfg.outTime || 0.45) : 0;
+        var readDur = Math.max(0.5, cfg.readTime || 2.0);
+        var tInEnd = startTime + inDur;
+        var tOutStart = tInEnd + readDur;
+        var tOutEnd = tOutStart + outDur;
 
-    var TIMECODE_ENTRANCE_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "if (localT < 0) {",
-        "    0;",
-        "} else {",
-        "    var show = ctrl.effect('Show Timecode')('Checkbox') == 1;",
-        "    var doAnim = ctrl.effect('Entrance Animation')('Checkbox') == 1;",
-        "    var durFrames = Math.max(1, ctrl.effect('Grow Duration (frames)')('Slider'));",
-        "    var dur = durFrames * thisComp.frameDuration;",
-        "    if (!show) { 0; }",
-        "    else if (!doAnim) { 80; }",
-        "    else { linear(localT, dur * 0.5, dur * 1.1, 0, 80); }",
-        "}",
-        "} catch(e) { 80; }"
-    ].join("\n");
+        // 1. Typewriter Animator on Text Layer (skip in AE_JS_builder static preview so text is immediately visible)
+        var isBrowserPreview = (typeof window !== "undefined" && typeof window.aeRenderer !== "undefined");
+        if (!isBrowserPreview && cfg.enableIn && anim !== "none") {
+            try {
+                var txtProps = textLayer.property("ADBE Text Properties");
+                var animators = txtProps.property("ADBE Text Animators");
+                var twAnim = animators.addProperty("ADBE Text Animator");
+                twAnim.name = "Comic Typewriter Animator";
+                var opProp = twAnim.property("ADBE Text Animator Properties").addProperty("ADBE Text Opacity");
+                opProp.setValue(0);
+                var sel = twAnim.property("ADBE Text Selectors").addProperty("ADBE Text Selector");
+                var startProp = sel.property("ADBE Text Percent Start");
+                startProp.setValue(0);
+                safeSetExpression(startProp, [
+                    "var st = " + startTime.toFixed(3) + ";",
+                    "var dur = " + inDur.toFixed(3) + ";",
+                    "if (time < st) 0;",
+                    "else if (time >= st + dur) 100;",
+                    "else ((time - st) / dur) * 100;"
+                ].join("\n"));
+            } catch (eTw) {}
+        }
 
-    var STATUS_POS_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var txt = thisComp.layer('Message_Text');",
-        "var pad = ctrl.effect('Inner Padding')('Slider');",
-        "var isSent = ctrl.effect('Is Sent (Right)')('Checkbox') == 1;",
-        "var showTime = ctrl.effect('Show Timecode')('Checkbox') == 1;",
-        "var showStat = ctrl.effect('Show Status')('Checkbox') == 1;",
-        "var fs = ctrl.effect('Text Size')('Slider');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var rect = txt.sourceRectAtTime(Math.max(startT + 5, time), false);",
-        "var extraH = (showTime || (showStat && isSent)) ? Math.round(fs * 0.68) : 0;",
-        "var minW = (showTime || (showStat && isSent)) ? Math.round(fs * 4.5) : Math.round(fs * 2.2);",
-        "var w = Math.max(rect.width + pad * 2, minW);",
-        "var h = Math.max(rect.height + pad * 2 + extraH, Math.round(fs + pad * 1.6));",
-        "[w - pad * 0.50, h - Math.max(6, Math.round(pad * 0.42))];",
-        "} catch(e) { value; }"
-    ].join("\n");
+        // 2. Balloon Shape Entrance / Exit
+        var bTr = balloonLayer.property("ADBE Transform Group");
+        var bOp = bTr.property("ADBE Opacity");
+        var bSc = bTr.property("ADBE Scale");
+        var tOp = textLayer.property("ADBE Transform Group").property("ADBE Opacity");
 
-    var POS_ANIM_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = Math.max(0, time - startT);",
-        "var doNod = ctrl.effect('Anim: Nod')('Checkbox') == 1;",
-        "var doShake = ctrl.effect('Anim: Shake')('Checkbox') == 1;",
-        "var freq = ctrl.effect('Anim Speed')('Slider');",
-        "var amp = ctrl.effect('Anim Intensity')('Slider');",
-        "var decay = ctrl.effect('Anim Decay (0=Loop)')('Slider');",
-        "var delay = 0.05;",
-        "var t = Math.max(0, localT - textIndex * delay);",
-        "var env = (decay > 0) ? Math.exp(-decay * t) : 1;",
-        "var x = doShake ? Math.sin(t * freq * Math.PI * 2) * amp * env : 0;",
-        "var y = doNod ? -Math.abs(Math.sin(t * freq * Math.PI)) * amp * env : 0;",
-        "[x, y, 0];",
-        "} catch(e) { [0,0,0]; }"
-    ].join("\n");
+        if (!cfg.enableIn && !cfg.enableOut) return;
 
-    var SCALE_ANIM_EXPR = "[100, 100, 100];";
+        // Pre-start visibility
+        var visExpr = [
+            "var st = " + startTime.toFixed(3) + ";",
+            "var enOut = " + (cfg.enableOut ? "1" : "0") + ";",
+            "var outEnd = " + tOutEnd.toFixed(3) + ";",
+            "if (time < st) 0;",
+            "else if (enOut && time > outEnd) 0;",
+            "else 100;"
+        ].join("\n");
+        safeSetExpression(tOp, visExpr);
 
-    var ROT_ANIM_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = Math.max(0, time - startT);",
-        "var doShake = ctrl.effect('Anim: Shake')('Checkbox') == 1;",
-        "var freq = ctrl.effect('Anim Speed')('Slider');",
-        "var amp = ctrl.effect('Anim Intensity')('Slider');",
-        "var decay = ctrl.effect('Anim Decay (0=Loop)')('Slider');",
-        "var delay = 0.04;",
-        "var t = Math.max(0, localT - textIndex * delay);",
-        "var env = (decay > 0) ? Math.exp(-decay * t) : 1;",
-        "doShake ? Math.cos(t * freq * Math.PI * 2) * (amp * 0.25) * env : 0;",
-        "} catch(e) { 0; }"
-    ].join("\n");
+        if (anim === "none") {
+            // Snappy comic pop-in
+            safeSetExpression(bOp, visExpr);
+            safeSetExpression(bSc, [
+                "var st = " + startTime.toFixed(3) + ";",
+                "var dur = " + Math.max(0.12, inDur * 0.6).toFixed(3) + ";",
+                "if (time < st) [0, 0];",
+                "else if (time >= st + dur) [100, 100];",
+                "else {",
+                "  var p = (time - st) / dur;",
+                "  var s = (p < 0.7) ? (p / 0.7) * 112 : 112 - ((p - 0.7) / 0.3) * 12;",
+                "  [s, s];",
+                "}"
+            ].join("\n"));
+            return;
+        }
 
-    var OPACITY_ANIM_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "if (localT < 0) {",
-        "    0;",
-        "} else {",
-        "    var doBlink = ctrl.effect('Anim: Blink')('Checkbox') == 1;",
-        "    var freq = ctrl.effect('Anim Speed')('Slider');",
-        "    var delay = 0.06;",
-        "    var t = Math.max(0, localT - textIndex * delay);",
-        "    doBlink ? ((Math.sin(t * freq * Math.PI * 2) + 1) * 45 + 10) : 100;",
-        "}",
-        "} catch(e) { 100; }"
-    ].join("\n");
+        if (anim === "clementine" || anim === "rovi") {
+            // Add Trim Paths to Balloon Layer so stroke grows smoothly
+            try {
+                var rVec = balloonLayer.property("ADBE Root Vectors Group");
+                var trim = rVec.addProperty("ADBE Vector Filter - Trim");
+                trim.name = "Comic Trim Paths";
+                var tEnd = trim.property("ADBE Vector Trim End");
+                safeSetExpression(tEnd, [
+                    "var st = " + startTime.toFixed(3) + ";",
+                    "var dur = " + inDur.toFixed(3) + ";",
+                    "if (time < st) 0;",
+                    "else if (time >= st + dur) 100;",
+                    "else (1 - Math.pow(1 - (time - st) / dur, 3)) * 100;"
+                ].join("\n"));
+            } catch (eTrim) {}
 
-    var STATUS_TEXT_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = Math.max(0, time - startT);",
-        "var tDeliv = ctrl.effect('Sent -> Delivered (s)')('Slider');",
-        "var style = Math.round(ctrl.effect('Status Style (1=Std,2=RCS)')('Slider'));",
-        "if (style == 2) {",
-        "    (localT < tDeliv) ? '○✓' : '○✓ ○✓';",
-        "} else {",
-        "    (localT < tDeliv) ? '✓' : '✓✓';",
-        "}",
-        "} catch(e) { value; }"
-    ].join("\n");
+            safeSetExpression(bOp, [
+                "var st = " + startTime.toFixed(3) + ";",
+                "var dur = " + inDur.toFixed(3) + ";",
+                "var enOut = " + (cfg.enableOut ? "1" : "0") + ";",
+                "var outSt = " + tOutStart.toFixed(3) + ";",
+                "var outDur = " + Math.max(0.05, outDur).toFixed(3) + ";",
+                "if (time < st) 0;",
+                "else if (enOut && time > outSt) Math.max(0, (1 - (time - outSt) / outDur) * 100);",
+                "else Math.min(100, ((time - st) / Math.max(0.05, dur * 0.65)) * 100);"
+            ].join("\n"));
 
-    var STATUS_COLOR_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = Math.max(0, time - startT);",
-        "var tDeliv = ctrl.effect('Sent -> Delivered (s)')('Slider');",
-        "var tRead = tDeliv + ctrl.effect('Delivered -> Read (s)')('Slider');",
-        "var cUnread = ctrl.effect('Status Base Color')('Color');",
-        "var cRead = ctrl.effect('Status Read Color')('Color');",
-        "linear(localT, tRead, tRead + 0.18, cUnread, cRead);",
-        "} catch(e) { value; }"
-    ].join("\n");
+            if (roviLayer) {
+                safeSetExpression(roviLayer.property("ADBE Transform Group").property("ADBE Opacity"), [
+                    "var st = " + startTime.toFixed(3) + ";",
+                    "var dur = " + inDur.toFixed(3) + ";",
+                    "if (time < st) 0;",
+                    "else if (time >= st + dur) 100;",
+                    "else ((time - st) / dur) * 100;"
+                ].join("\n"));
+            }
+        } else if (anim === "bloat") {
+            safeSetExpression(bOp, visExpr);
+            safeSetExpression(bSc, [
+                "var st = " + startTime.toFixed(3) + ";",
+                "var dur = " + inDur.toFixed(3) + ";",
+                "if (time < st) [0, 100];",
+                "else if (time >= st + dur) [100, 100];",
+                "else {",
+                "  var p = (time - st) / dur;",
+                "  var e = 1 - Math.pow(1 - p, 3);",
+                "  [Math.max(2, e * 100), 100];",
+                "}"
+            ].join("\n"));
+        } else if (anim === "sparse_dotted") {
+            safeSetExpression(bOp, [
+                "var st = " + startTime.toFixed(3) + ";",
+                "var dur = " + inDur.toFixed(3) + ";",
+                "if (time < st) 0;",
+                "else if (time >= st + dur) 100;",
+                "else ((time - st) / dur) * 100;"
+            ].join("\n"));
+        }
+    }
 
-    var STATUS_SCALE_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "if (localT < 0) {",
-        "    [0, 0];",
-        "} else {",
-        "    var tDeliv = ctrl.effect('Sent -> Delivered (s)')('Slider');",
-        "    var tRead = tDeliv + ctrl.effect('Delivered -> Read (s)')('Slider');",
-        "    var s = 100;",
-        "    if (localT >= tDeliv && localT < tDeliv + 0.22) {",
-        "        s = 100 + Math.sin(((localT - tDeliv) / 0.22) * Math.PI) * 28;",
-        "    } else if (localT >= tRead && localT < tRead + 0.22) {",
-        "        s = 100 + Math.sin(((localT - tRead) / 0.22) * Math.PI) * 28;",
-        "    }",
-        "    [s, s];",
-        "}",
-        "} catch(e) { value; }"
-    ].join("\n");
+    function applyTextEffectAnimator(textLayer, effectName, startTime) {
+        if (!effectName || effectName === "none") return;
+        try {
+            var txtProps = textLayer.property("ADBE Text Properties");
+            var animators = txtProps.property("ADBE Text Animators");
+            var fxAnim = animators.addProperty("ADBE Text Animator");
+            fxAnim.name = "Comic_Text_Effect_" + effectName;
+            var aProps = fxAnim.property("ADBE Text Animator Properties");
+            var posP = aProps.addProperty("ADBE Text Position 3D");
+            var rotP = aProps.addProperty("ADBE Text Rotation");
+            var opP  = aProps.addProperty("ADBE Text Opacity");
+            posP.setValue([0, 0, 0]);
+            rotP.setValue(0);
+            opP.setValue(100);
 
-    var STATUS_TEXT_OPACITY_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "if (localT < 0) {",
-        "    0;",
-        "} else {",
-        "    var show = (ctrl.effect('Show Status')('Checkbox') == 1) && (ctrl.effect('Is Sent (Right)')('Checkbox') == 1);",
-        "    var style = Math.round(ctrl.effect('Status Style (1=Std,2=RCS)')('Slider'));",
-        "    (show && style != 2) ? 95 : 0;",
-        "}",
-        "} catch(e) { 0; }"
-    ].join("\n");
+            if (effectName === "nod") {
+                safeSetExpression(posP, "var t = Math.max(0, time - " + startTime.toFixed(3) + "); var dec = Math.exp(-t * 1.4); [0, Math.sin(t * 14) * 3.5 * dec, 0];");
+            } else if (effectName === "shake") {
+                safeSetExpression(posP, "var t = Math.max(0, time - " + startTime.toFixed(3) + "); var dec = Math.exp(-t * 1.5); [Math.sin(t * 42) * 3.0 * dec, Math.cos(t * 35) * 2.0 * dec, 0];");
+                safeSetExpression(rotP, "var t = Math.max(0, time - " + startTime.toFixed(3) + "); var dec = Math.exp(-t * 1.5); Math.sin(t * 38) * 3.5 * dec;");
+            } else if (effectName === "blink") {
+                safeSetExpression(opP, "var t = Math.max(0, time - " + startTime.toFixed(3) + "); (Math.sin(t * 10) > 0) ? 100 : 25;");
+            }
+        } catch (eFx) {}
+    }
 
-    var STATUS_RCS_OPACITY_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "if (localT < 0) {",
-        "    0;",
-        "} else {",
-        "    var show = (ctrl.effect('Show Status')('Checkbox') == 1) && (ctrl.effect('Is Sent (Right)')('Checkbox') == 1);",
-        "    var style = Math.round(ctrl.effect('Status Style (1=Std,2=RCS)')('Slider'));",
-        "    (show && style == 2) ? 95 : 0;",
-        "}",
-        "} catch(e) { 0; }"
-    ].join("\n");
+    function createComicChatBubblePrecomp(comp, msgItem, hdr, fontObj, emojiFontObj, stateColors, trackW, scrollCtrl) {
+        var isSent = (msgItem.direction === "sent");
+        var cfg = buildEffectiveMsgConfig(hdr, msgItem, stateColors);
 
-    var RCS_LEFT_CIRCLE_POS_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = Math.max(0, time - startT);",
-        "var tDeliv = ctrl.effect('Sent -> Delivered (s)')('Slider');",
-        "var sz = ctrl.effect('Text Size')('Slider') * 0.42;",
-        "var r = sz * 0.36;",
-        "(localT < tDeliv) ? [-r, -r] : [-(r * 2.55), -r];",
-        "} catch(e) { value; }"
-    ].join("\n");
+        var textSizeVal = clampNum(hdr.textSize, 10, 96, 20);
+        var leadPctVal  = clampNum(hdr.leadingPercent, 70, 180, 110);
+        var leadPxVal   = Math.round(textSizeVal * (leadPctVal / 100));
+        var maxBubbleW  = clampNum(hdr.maxBubbleWidth, 120, 900, 320);
+        var maxTextW    = Math.max(60, maxBubbleW - cfg.padX * 2);
 
-    var RCS_RIGHT_CIRCLE_POS_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var sz = ctrl.effect('Text Size')('Slider') * 0.42;",
-        "var r = sz * 0.36;",
-        "[-r, -r];",
-        "} catch(e) { value; }"
-    ].join("\n");
+        // Wrap text lines (AE-advanced-text-wrap)
+        var lines = wrapTextLines(msgItem.text, maxTextW, textSizeVal, msgItem.textWrap);
+        var wrappedText = lines.join("\n");
 
-    var RCS_CIRCLE_PATH_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var sz = ctrl.effect('Text Size')('Slider') * 0.42;",
-        "var r = sz * 0.36;",
-        "var k = r * 0.55228475;",
-        "createPath([[0,-r],[r,0],[0,r],[-r,0]], [[-k,0],[0,-k],[k,0],[0,k]], [[k,0],[0,k],[-k,0],[0,-k]], true);",
-        "} catch(e) { value; }"
-    ].join("\n");
+        var maxMeasuredLineW = 0;
+        var lineSpecs = [];
+        var lineTopCursor = 0;
+        for (var li = 0; li < lines.length; li++) {
+            var lw = Math.max(12, estimateWordWidthPx(lines[li], textSizeVal));
+            if (lw > maxMeasuredLineW) maxMeasuredLineW = lw;
+            lineSpecs.push({ lw: lw, top: lineTopCursor, bottom: lineTopCursor + leadPxVal });
+            lineTopCursor += leadPxVal;
+        }
+        var textW = Math.max(36, Math.min(maxTextW, Math.ceil(maxMeasuredLineW)));
+        var tsExtraH = msgItem.showTimestamp ? Math.round(textSizeVal * 0.72) : 0;
+        var textH = Math.max(leadPxVal, lines.length * leadPxVal + tsExtraH);
 
-    var RCS_LEFT_TICK_PATH_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var sz = ctrl.effect('Text Size')('Slider') * 0.42;",
-        "var r = sz * 0.36;",
-        "createPath([[-r*0.42, r*0.02], [-r*0.10, r*0.34], [r*0.45, -r*0.30]], [], [], false);",
-        "} catch(e) { value; }"
-    ].join("\n");
+        // Center lineSpecs around [0, 0] for bubble_lines / blocky
+        var totalLinesH = lines.length * leadPxVal;
+        for (var lsi = 0; lsi < lineSpecs.length; lsi++) {
+            var spec = lineSpecs[lsi];
+            var halfW = spec.lw * 0.5;
+            if (isSent) {
+                spec.left  = textW * 0.5 - spec.lw;
+                spec.right = textW * 0.5;
+            } else {
+                spec.left  = -textW * 0.5;
+                spec.right = -textW * 0.5 + spec.lw;
+            }
+            spec.top    = -textH * 0.5 + lsi * leadPxVal;
+            spec.bottom = spec.top + leadPxVal;
+        }
 
-    var RCS_RIGHT_TICK_PATH_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var sz = ctrl.effect('Text Size')('Slider') * 0.42;",
-        "var r = sz * 0.36;",
-        "createPath([[-r*0.42, r*0.02], [-r*0.10, r*0.34], [r*0.45, -r*0.30]], [], [], false);",
-        "} catch(e) { value; }"
-    ].join("\n");
+        // Compute AE-comic-text-bubble geometry
+        var geoResult = computeBalloonAndTail(textW, textH, cfg, lineSpecs);
+        var bnd = geoResult.bounds;
 
-    var RCS_RIGHT_OPACITY_EXPR = [
-        "try {",
-        "var ctrl = thisComp.layer('Bubble_Controller');",
-        "var startT = 0; try { startT = ctrl.effect('Start Time (s)')('Slider'); } catch(e){}",
-        "var localT = time - startT;",
-        "if (localT < 0) { 0; } else {",
-        "    var tDeliv = ctrl.effect('Sent -> Delivered (s)')('Slider');",
-        "    (localT < tDeliv) ? 0 : 100;",
-        "}",
-        "} catch(e) { 0; }"
-    ].join("\n");
+        // Account for Emoji Reactions below the balloon
+        var hasReactions = (msgItem.reactions && msgItem.reactions.length > 0);
+        var reactionExtraBottom = hasReactions ? 22 : 0;
+        var strokePad = Math.max(4, (cfg.strokeWidth || 4) + 2);
+
+        var leftExt   = Math.max(20, -bnd.minX + strokePad);
+        var rightExt  = Math.max(20,  bnd.maxX + strokePad);
+        var topExt    = Math.max(20, -bnd.minY + strokePad);
+        var bottomExt = Math.max(20,  bnd.maxY + strokePad + reactionExtraBottom);
+
+        var precompW = Math.ceil(leftExt + rightExt + 24);
+        var precompH = Math.ceil(topExt + bottomExt + 24);
+        var originX = leftExt + 12;
+        var originY = topExt + 12;
+
+        // 1. Create Balloon Shape Layer centered at [originX, originY]
+        var balloonLayer = comp.layers.addShape();
+        balloonLayer.name = "Comic Balloon";
+        var bRoot = balloonLayer.property("ADBE Root Vectors Group");
+        populateVectorGroup(bRoot, "Balloon Body", geoResult.bodyShape, cfg, { filled: true });
+        for (var ei = 0; ei < geoResult.extraShapes.length; ei++) {
+            var es = geoResult.extraShapes[ei];
+            populateVectorGroup(bRoot, es.name, es.shapeData, cfg, { filled: es.filled, isLine: es.isLine, strokeScale: es.strokeScale });
+        }
+        var bTr = balloonLayer.property("ADBE Transform Group");
+        bTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
+        bTr.property("ADBE Position").setValue([originX, originY, 0]);
+
+        // 2. Create Message Text Layer & Center Anchor (AE-Align-AnchorPoint zero-shift)
+        var textLayer = comp.layers.addText(wrappedText);
+        textLayer.name = "Message_Text";
+        try {
+            var tProp = textLayer.property("Source Text");
+            var tDoc = tProp.value;
+            tDoc.fontSize = textSizeVal;
+            tDoc.fillColor = hexToRgb(cfg.textColor);
+            tDoc.leading = leadPxVal;
+            tDoc.justification = isSent ? ParagraphJustification.RIGHT_JUSTIFY : ParagraphJustification.LEFT_JUSTIFY;
+            if (fontObj && fontObj.aeCandidates && fontObj.aeCandidates.length > 0) {
+                for (var fc = 0; fc < fontObj.aeCandidates.length; fc++) {
+                    try { tDoc.font = fontObj.aeCandidates[fc]; break; } catch (eF) {}
+                }
+            }
+            applyEmojiFontRanges(tDoc, wrappedText, emojiFontObj ? emojiFontObj.family : "NotoColorEmoji");
+            tProp.setValue(tDoc);
+        } catch (eTxt) {}
+
+        var tTr = textLayer.property("ADBE Transform Group");
+        try {
+            var tRect = textLayer.sourceRectAtTime(0, false);
+            var ax = tRect.left + tRect.width * 0.5;
+            var ay = tRect.top + tRect.height * 0.5;
+            tTr.property("ADBE Anchor Point").setValue([ax, ay, 0]);
+        } catch (eRect) {
+            tTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
+        }
+        tTr.property("ADBE Position").setValue([originX, originY - tsExtraH * 0.45, 0]);
+
+        // 3. Optional Timestamp Layer inside bottom of balloon
+        var createdLayers = [textLayer, balloonLayer];
+        var timeLayer = null;
+        if (msgItem.showTimestamp) {
+            var timeSize = Math.max(10, Math.round(textSizeVal * 0.50));
+            timeLayer = comp.layers.addText(msgItem.formattedTimestamp);
+            timeLayer.name = "Timecode_Text";
+            try {
+                var tsProp = timeLayer.property("Source Text");
+                var tsDoc = tsProp.value;
+                tsDoc.fontSize = timeSize;
+                tsDoc.fillColor = hexToRgb(cfg.timeColor);
+                tsDoc.justification = isSent ? ParagraphJustification.RIGHT_JUSTIFY : ParagraphJustification.LEFT_JUSTIFY;
+                if (fontObj && fontObj.aeCandidates && fontObj.aeCandidates.length > 0) {
+                    try { tsDoc.font = fontObj.aeCandidates[0]; } catch (eTf) {}
+                }
+                tsProp.setValue(tsDoc);
+            } catch (eTs) {}
+            var tsTr = timeLayer.property("ADBE Transform Group");
+            tsTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
+            var tsX = isSent ? (originX + textW * 0.5) : (originX - textW * 0.5);
+            var tsY = originY + textH * 0.5 - Math.round(timeSize * 0.15);
+            tsTr.property("ADBE Position").setValue([tsX, tsY, 0]);
+            safeSetExpression(tsTr.property("ADBE Opacity"), "time < " + msgItem.startTime.toFixed(3) + " ? 0 : 80;");
+            createdLayers.unshift(timeLayer);
+        }
+
+        // 4. Emoji Reactions Pills (anchored along bottom edge of balloon)
+        if (hasReactions) {
+            var reactFillHex = rgbToHex(stateColors.reactionFill);
+            var reactStrokeHex = rgbToHex(stateColors.reactionStroke);
+            var pillCursorX = isSent ? (originX - textW * 0.5 + 18) : (originX + textW * 0.5 - 18);
+            var pillY = originY + textH * 0.5 + cfg.padY + 2;
+            var emojiSize = Math.max(13, Math.round(textSizeVal * 0.72));
+
+            for (var ri = 0; ri < msgItem.reactions.length; ri++) {
+                var rObj = msgItem.reactions[ri];
+                var rText = rObj.count > 1 ? (rObj.emoji + " " + rObj.count) : rObj.emoji;
+                var pillW = Math.max(28, rObj.count > 1 ? 42 : 28);
+                var pillH = Math.max(22, Math.round(emojiSize * 1.45));
+                var rStart = msgItem.startTime + rObj.delay;
+
+                var pillLayer = comp.layers.addShape();
+                pillLayer.name = "Reaction_Pill_" + (ri + 1);
+                var pRoot = pillLayer.property("ADBE Root Vectors Group");
+                var pGrp = pRoot.addProperty("ADBE Vector Group");
+                pGrp.name = "Pill_BG";
+                var pVecs = pGrp.property("ADBE Vectors Group");
+                var pRect = pVecs.addProperty("ADBE Vector Shape - Rect");
+                pRect.property("ADBE Vector Rect Size").setValue([pillW, pillH]);
+                pRect.property("ADBE Vector Rect Roundness").setValue(pillH * 0.5);
+                var pFill = pVecs.addProperty("ADBE Vector Graphic - Fill");
+                var rfRgb = hexToRgb(reactFillHex);
+                pFill.property("ADBE Vector Fill Color").setValue([rfRgb[0], rfRgb[1], rfRgb[2], 1]);
+                var pStroke = pVecs.addProperty("ADBE Vector Graphic - Stroke");
+                var rsRgb = hexToRgb(reactStrokeHex);
+                pStroke.property("ADBE Vector Stroke Color").setValue([rsRgb[0], rsRgb[1], rsRgb[2], 1]);
+                pStroke.property("ADBE Vector Stroke Width").setValue(2);
+
+                var pTr = pillLayer.property("ADBE Transform Group");
+                pTr.property("ADBE Position").setValue([pillCursorX, pillY, 0]);
+
+                var bounceExpr = [
+                    "var st = " + rStart.toFixed(3) + ";",
+                    "var dur = 0.24;",
+                    "if (time < st) [0, 0];",
+                    "else if (time >= st + dur) [100, 100];",
+                    "else {",
+                    "  var p = (time - st) / dur;",
+                    "  var s = (p < 0.65) ? (p / 0.65) * 118 : 118 - ((p - 0.65) / 0.35) * 18;",
+                    "  [s, s];",
+                    "}"
+                ].join("\n");
+                safeSetExpression(pTr.property("ADBE Scale"), bounceExpr);
+                safeSetExpression(pTr.property("ADBE Opacity"), "time < " + rStart.toFixed(3) + " ? 0 : 100;");
+
+                var rTxtLayer = comp.layers.addText(rText);
+                rTxtLayer.name = "Reaction_Text_" + (ri + 1);
+                try {
+                    var rtProp = rTxtLayer.property("Source Text");
+                    var rtDoc = rtProp.value;
+                    rtDoc.fontSize = emojiSize;
+                    rtDoc.fillColor = hexToRgb("#111827");
+                    rtDoc.justification = ParagraphJustification.CENTER_JUSTIFY;
+                    applyEmojiFontRanges(rtDoc, rText, emojiFontObj ? emojiFontObj.family : "NotoColorEmoji");
+                    rtProp.setValue(rtDoc);
+                } catch (eRt) {}
+                rTxtLayer.parent = pillLayer;
+                var rtTr = rTxtLayer.property("ADBE Transform Group");
+                rtTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
+                rtTr.property("ADBE Position").setValue([0, Math.round(emojiSize * 0.36), 0]);
+
+                createdLayers.unshift(pillLayer);
+                createdLayers.unshift(rTxtLayer);
+
+                pillCursorX += isSent ? (pillW + 6) : -(pillW + 6);
+            }
+        }
+
+        // 5. Apply Comic Balloon Animations & Text Effects
+        applyComicBalloonAnimations(comp, textLayer, balloonLayer, cfg, msgItem.startTime, msgItem.text.length, null);
+        applyTextEffectAnimator(textLayer, msgItem.textEffect, msgItem.startTime);
+
+        // 6. Precompose into zero-shift precomp & position in Chat Track
+        var indices = [];
+        for (var ci = 0; ci < createdLayers.length; ci++) {
+            indices.push(createdLayers[ci].index);
+        }
+        var numStr = (msgItem.index + 1 < 10 ? "0" : "") + (msgItem.index + 1);
+        var preCompName = "bubble_" + numStr + "_" + generateHexId(4);
+        var visualH = topExt + bottomExt;
+
+        try {
+            var preComp = comp.layers.precompose(indices, preCompName, true);
+            preComp.width = precompW;
+            preComp.height = precompH;
+            var preCompLayer = getLayer(comp, preCompName);
+            if (preCompLayer && scrollCtrl) {
+                preCompLayer.parent = scrollCtrl;
+                preCompLayer.label = isSent ? 9 : 11;
+                var pcTr = preCompLayer.property("ADBE Transform Group");
+                pcTr.property("ADBE Anchor Point").setValue([originX, originY, 0]);
+                var xPos = isSent ? (trackW * 0.5 - rightExt) : (-trackW * 0.5 + leftExt);
+                // yPos is passed in via caller or updated after return
+                pcTr.property("ADBE Position").setValue([xPos, 0, 0]);
+                safeSetExpression(pcTr.property("ADBE Opacity"), buildBubbleClipOpacityExpr(visualH));
+                return {
+                    preCompLayer: preCompLayer,
+                    xPos: xPos,
+                    topExt: topExt,
+                    bottomExt: bottomExt,
+                    visualH: visualH
+                };
+            }
+        } catch (ePre) {}
+
+        return { preCompLayer: null, xPos: 0, topExt: topExt, bottomExt: bottomExt, visualH: visualH };
+    }
 
     // =========================================================================
-    // 4. UI CONSTRUCTION (ScriptUI Panel — 5 Tabs + Top Conversation Pull-Down)
+    // 9. SCRIPTUI PANEL CONSTRUCTION (6 TABS + TOP BAR + FOOTER)
     // =========================================================================
     function createUI(thisObj) {
         var win = (thisObj instanceof Panel)
             ? thisObj
-            : new Window("palette", "Scripted Chat Generator v1.0.1", undefined, { resizeable: true });
+            : new Window("palette", SCRIPT_NAME + " " + SCRIPT_VERSION, undefined, { resizeable: true });
 
         win.orientation = "column";
         win.alignChildren = ["fill", "top"];
         win.spacing = 6;
         win.margins = 10;
 
-        // Scan conversations before building dropdown
-        scanConversations();
+        // Top Bar: Conversation Selector + Preset Selector
+        var pnlTop = win.add("panel", undefined, "Conversation & Comic Preset");
+        pnlTop.orientation = "column";
+        pnlTop.alignChildren = ["fill", "top"];
+        pnlTop.spacing = 5;
+        pnlTop.margins = 8;
 
-        // State Colors (RGB 0..1)
-        var stateColors = {
-            sentBubble:     hexToRgb("#D3E3FD"),
-            sentText:       hexToRgb("#041E49"),
-            sentTime:       hexToRgb("#444746"),
-            sentCheck:      hexToRgb("#0B57D0"),
-            receivedBubble: hexToRgb("#F1F3F4"),
-            receivedText:   hexToRgb("#1F1F1F"),
-            receivedTime:   hexToRgb("#5E5E5E"),
-            screenBg:       hexToRgb("#F8F9FA")
-        };
+        var rowConv = pnlTop.add("group");
+        rowConv.orientation = "row";
+        rowConv.alignChildren = ["left", "center"];
+        rowConv.add("statictext", undefined, "Script:");
+        var ddConv = rowConv.add("dropdownlist", undefined, []);
+        ddConv.preferredSize = [220, 22];
+        var btnRescan = rowConv.add("button", undefined, "Rescan");
+        btnRescan.preferredSize = [56, 22];
+        var btnOpenFolder = rowConv.add("button", undefined, "Folder");
+        btnOpenFolder.preferredSize = [52, 22];
+        var btnSaveHdr = rowConv.add("button", undefined, "Save JSON");
+        btnSaveHdr.preferredSize = [72, 22];
 
-        var currentConversationIndex = 0;
+        var rowPreset = pnlTop.add("group");
+        rowPreset.orientation = "row";
+        rowPreset.alignChildren = ["left", "center"];
+        rowPreset.add("statictext", undefined, "Preset:");
+        var ddPreset = rowPreset.add("dropdownlist", undefined, presetKeys);
+        ddPreset.preferredSize = [220, 22];
+        ddPreset.selection = 0;
 
-        function bindSliderEdit(slider, editText, isFloat, onChangeCallback) {
-            slider.onChanging = function () {
-                var val = isFloat ? (Math.round(this.value * 10) / 10) : Math.round(this.value);
-                editText.text = String(val);
-            };
-            slider.onChange = function () {
-                var val = isFloat ? (Math.round(this.value * 10) / 10) : Math.round(this.value);
-                editText.text = String(val);
-                if (typeof onChangeCallback === "function") onChangeCallback(val);
-            };
-            editText.onChange = function () {
-                var parsed = isFloat ? parseFloat(this.text) : parseInt(this.text, 10);
-                if (isNaN(parsed)) {
-                    parsed = isFloat ? (Math.round(slider.value * 10) / 10) : Math.round(slider.value);
-                } else {
-                    if (parsed < slider.minvalue) parsed = slider.minvalue;
-                    if (parsed > slider.maxvalue) parsed = slider.maxvalue;
-                }
-                slider.value = parsed;
-                this.text = String(parsed);
-                if (typeof onChangeCallback === "function") onChangeCallback(parsed);
-            };
-        }
-
-        function setBtnColorSwatch(btn, rgb) {
-            try {
-                var g = btn.graphics;
-                g.backgroundColor = g.newBrush(g.BrushType.SOLID_COLOR, [rgb[0], rgb[1], rgb[2], 1]);
-            } catch (e) {}
-            btn.text = rgbToHex(rgb);
-        }
-
-        // -----------------------------------------------------------------
-        // TOP BAR: CONVERSATION PULL-DOWN ("conversation" subfolder)
-        // -----------------------------------------------------------------
-        var pnlTopConv = win.add("panel", undefined, "Conversation (.JSON in /conversation/)");
-        pnlTopConv.orientation = "column";
-        pnlTopConv.alignChildren = ["fill", "top"];
-        pnlTopConv.spacing = 6;
-        pnlTopConv.margins = [10, 14, 10, 10];
-
-        var grpConvRow = pnlTopConv.add("group");
-        grpConvRow.orientation = "row";
-        grpConvRow.alignChildren = ["fill", "center"];
-        grpConvRow.spacing = 4;
-
-        var convLabels = [];
-        for (var ci = 0; ci < discoveredConversations.length; ci++) {
-            convLabels.push(discoveredConversations[ci].label);
-        }
-        if (convLabels.length === 0) convLabels.push("(No conversations found)");
-
-        var dropConversation = grpConvRow.add("dropdownlist", undefined, convLabels);
-        dropConversation.selection = 0;
-        dropConversation.alignment = ["fill", "center"];
-        dropConversation.helpTip = "Select a scripted conversation .JSON from the 'conversation' subfolder or AE Project";
-
-        var btnReloadConv = grpConvRow.add("button", undefined, "\u21BB");
-        btnReloadConv.preferredSize = [28, 24];
-        btnReloadConv.alignment = ["right", "center"];
-        btnReloadConv.helpTip = "Rescan the 'conversation' subfolder and reload .JSON files";
-
-        var btnOpenConvFolder = grpConvRow.add("button", undefined, "\uD83D\uDCC2");
-        btnOpenConvFolder.preferredSize = [28, 24];
-        btnOpenConvFolder.alignment = ["right", "center"];
-        btnOpenConvFolder.helpTip = "Open the 'conversation' subfolder to edit or add .JSON files";
-
-        var btnImportJSONToAE = grpConvRow.add("button", undefined, "\uD83D\uDCE5");
-        btnImportJSONToAE.preferredSize = [28, 24];
-        btnImportJSONToAE.alignment = ["right", "center"];
-        btnImportJSONToAE.helpTip = "Import the selected .JSON file directly into the After Effects Project panel";
-
-        var btnSaveHeaderToJSON = grpConvRow.add("button", undefined, "\uD83D\uDCBE");
-        btnSaveHeaderToJSON.preferredSize = [28, 24];
-        btnSaveHeaderToJSON.alignment = ["right", "center"];
-        btnSaveHeaderToJSON.helpTip = "Save current UI header settings back into the selected conversation .JSON file";
-
-        var txtConvMeta = pnlTopConv.add("statictext", undefined, "Ready — 0 messages");
-        txtConvMeta.alignment = ["fill", "center"];
-
-        // -----------------------------------------------------------------
-        // TABBED PANEL
-        // -----------------------------------------------------------------
+        // Main Tabbed Panel
         var tpanel = win.add("tabbedpanel");
         tpanel.alignChildren = ["fill", "fill"];
-        tpanel.alignment = ["fill", "fill"];
 
-        // =================================================================
-        // TAB 1: CHAT & TIMING (Platform, Timestamps, Real vs Fake Delays)
-        // =================================================================
+        // ---------------------------------------------------------------------
+        // TAB 1: CHAT & TIMING
+        // ---------------------------------------------------------------------
         var tabChat = tpanel.add("tab", undefined, "Chat & Timing");
         tabChat.orientation = "column";
         tabChat.alignChildren = ["fill", "top"];
         tabChat.spacing = 6;
-        tabChat.margins = 8;
+        tabChat.margins = 10;
 
-        // 1A. Platform & Theme
-        var pnlPlat = tabChat.add("panel", undefined, "Platform & Theme (Header Settings)");
-        pnlPlat.orientation = "column";
-        pnlPlat.alignChildren = ["fill", "top"];
-        pnlPlat.spacing = 5;
-        pnlPlat.margins = [10, 14, 10, 8];
+        var gTitle = tabChat.add("group");
+        gTitle.add("statictext", undefined, "Title:").preferredSize = [90, 18];
+        var inpTitle = gTitle.add("edittext", undefined, "Hero Banter & Rooftop Rescue");
+        inpTitle.preferredSize = [240, 22];
 
-        var grpPlat = pnlPlat.add("group");
-        grpPlat.orientation = "row";
-        grpPlat.alignChildren = ["left", "center"];
-        grpPlat.add("statictext", undefined, "Platform:");
-        var dropPlatform = grpPlat.add("dropdownlist", undefined, platformKeys);
-        dropPlatform.selection = 0;
-        dropPlatform.alignment = ["fill", "center"];
+        var gTime = tabChat.add("group");
+        var chkShowTs = gTime.add("checkbox", undefined, "Show Timestamps");
+        chkShowTs.value = true;
+        gTime.add("statictext", undefined, "Start:");
+        var inpInitTs = gTime.add("edittext", undefined, "14:20");
+        inpInitTs.preferredSize = [65, 22];
+        var ddTimeFmt = gTime.add("dropdownlist", undefined, ["24h", "12h"]);
+        ddTimeFmt.selection = 0;
 
-        var btnOpenPresets = grpPlat.add("button", undefined, "\uD83D\uDCC2");
-        btnOpenPresets.preferredSize = [28, 24];
-        btnOpenPresets.alignment = ["right", "center"];
-        btnOpenPresets.helpTip = "Open 'message bubble presets' folder";
+        var gDelays = tabChat.add("group");
+        gDelays.add("statictext", undefined, "Real Delay (s):").preferredSize = [95, 18];
+        var inpRealDelay = gDelays.add("edittext", undefined, "1.0");
+        inpRealDelay.preferredSize = [55, 22];
+        gDelays.add("statictext", undefined, "Fake Delay:");
+        var inpFakeDelay = gDelays.add("edittext", undefined, "+00:01");
+        inpFakeDelay.preferredSize = [65, 22];
 
-        var grpThemeRow = pnlPlat.add("group");
-        grpThemeRow.orientation = "row";
-        grpThemeRow.alignChildren = ["left", "center"];
-        grpThemeRow.spacing = 12;
-        grpThemeRow.add("statictext", undefined, "Theme:");
-        var radLight = grpThemeRow.add("radiobutton", undefined, "Light Mode");
-        var radDark = grpThemeRow.add("radiobutton", undefined, "Dark Mode");
-        radLight.value = true;
+        var gReact = tabChat.add("group");
+        var chkShowReact = gReact.add("checkbox", undefined, "Show Emoji Reactions");
+        chkShowReact.value = true;
+        gReact.add("statictext", undefined, "Delay (s):");
+        var inpReactDelay = gReact.add("edittext", undefined, "0.45");
+        inpReactDelay.preferredSize = [55, 22];
 
-        var grpTailRow = pnlPlat.add("group");
-        grpTailRow.orientation = "row";
-        grpTailRow.alignChildren = ["left", "center"];
-        grpTailRow.spacing = 14;
-        var chkShowTail = grpTailRow.add("checkbox", undefined, "Show Bubble Tail");
-        chkShowTail.value = true;
-        var chkGroupConsecutive = grpTailRow.add("checkbox", undefined, "Smart Group Tails");
-        chkGroupConsecutive.value = true;
-        chkGroupConsecutive.helpTip = "Only show tail on the last bubble of consecutive messages from the same sender";
+        var gSeed = tabChat.add("group");
+        gSeed.add("statictext", undefined, "Seed:").preferredSize = [95, 18];
+        var inpSeed = gSeed.add("edittext", undefined, "48271");
+        inpSeed.preferredSize = [95, 22];
+        var btnShuffleSeed = gSeed.add("button", undefined, "Re-Shuffle");
+        btnShuffleSeed.preferredSize = [80, 22];
 
-        var grpMainGapRow = pnlPlat.add("group");
-        grpMainGapRow.orientation = "row";
-        grpMainGapRow.alignChildren = ["left", "center"];
-        grpMainGapRow.spacing = 8;
-        var lblMainGap = grpMainGapRow.add("statictext", undefined, "Bubble Gap (Spacing):");
-        lblMainGap.preferredSize.width = 135;
-        lblMainGap.helpTip = "Vertical spacing in pixels between consecutive message bubbles";
-        var sldMainGap = grpMainGapRow.add("slider", undefined, 18, 4, 100);
-        sldMainGap.preferredSize.width = 100;
-        var inpMainGap = grpMainGapRow.add("edittext", undefined, "18");
-        inpMainGap.characters = 4;
+        // ---------------------------------------------------------------------
+        // TAB 2: BALLOON (AE-comic-text-bubble)
+        // ---------------------------------------------------------------------
+        var tabBalloon = tpanel.add("tab", undefined, "Balloon");
+        tabBalloon.orientation = "column";
+        tabBalloon.alignChildren = ["fill", "top"];
+        tabBalloon.spacing = 6;
+        tabBalloon.margins = 10;
 
-        // 1B. Timestamps & Real vs Fake Delays
-        var pnlTiming = tabChat.add("panel", undefined, "Timestamps & Delays (Real vs. Fake)");
-        pnlTiming.orientation = "column";
-        pnlTiming.alignChildren = ["fill", "top"];
-        pnlTiming.spacing = 5;
-        pnlTiming.margins = [10, 14, 10, 8];
+        var gGeom = tabBalloon.add("group");
+        gGeom.add("statictext", undefined, "Geometry:").preferredSize = [90, 18];
+        var geomLabels = [];
+        for (var gi = 0; gi < GEOMETRY_OPTIONS.length; gi++) geomLabels.push(GEOMETRY_OPTIONS[gi].label);
+        var ddGeom = gGeom.add("dropdownlist", undefined, geomLabels);
+        ddGeom.preferredSize = [190, 22];
+        ddGeom.selection = 0;
 
-        var grpTsTop = pnlTiming.add("group");
-        grpTsTop.orientation = "row";
-        grpTsTop.alignChildren = ["left", "center"];
-        grpTsTop.spacing = 10;
-        var chkUseTime = grpTsTop.add("checkbox", undefined, "Show Timestamps");
-        chkUseTime.value = true;
-        grpTsTop.add("statictext", undefined, "Format:");
-        var rad24h = grpTsTop.add("radiobutton", undefined, "24h (14:32)");
-        var rad12h = grpTsTop.add("radiobutton", undefined, "12h (2:32 PM)");
-        rad24h.value = true;
+        var gPad = tabBalloon.add("group");
+        gPad.add("statictext", undefined, "Pad X / Y:").preferredSize = [90, 18];
+        var inpPadX = gPad.add("edittext", undefined, "26"); inpPadX.preferredSize = [48, 22];
+        var inpPadY = gPad.add("edittext", undefined, "18"); inpPadY.preferredSize = [48, 22];
+        gPad.add("statictext", undefined, "Radius:");
+        var inpRadius = gPad.add("edittext", undefined, "22"); inpRadius.preferredSize = [48, 22];
 
-        var grpInitFake = pnlTiming.add("group");
-        grpInitFake.orientation = "row";
-        grpInitFake.alignChildren = ["left", "center"];
-        grpInitFake.spacing = 8;
-        grpInitFake.add("statictext", undefined, "Initial Time:");
-        var inpInitTime = grpInitFake.add("edittext", undefined, "14:20");
-        inpInitTime.characters = 7;
-        inpInitTime.helpTip = "Header initial timestamp (e.g. '14:20' or '2:20 PM'). Subsequent bubbles calculate automatically.";
+        var gWobbly = tabBalloon.add("group");
+        gWobbly.add("statictext", undefined, "Wobbly Waves:").preferredSize = [90, 18];
+        var inpWobWaves = gWobbly.add("edittext", undefined, "0"); inpWobWaves.preferredSize = [48, 22];
+        gWobbly.add("statictext", undefined, "Depth %:");
+        var inpWobDepth = gWobbly.add("edittext", undefined, "0"); inpWobDepth.preferredSize = [48, 22];
 
-        grpInitFake.add("statictext", undefined, "Default Fake Delay:");
-        var inpFakeDelay = grpInitFake.add("edittext", undefined, "+00:01");
-        inpFakeDelay.characters = 7;
-        inpFakeDelay.helpTip = "Default clock increment added to each bubble's timestamp (e.g. '+00:01' adds 1 minute). Per-bubble 'timestamp' can use '+HH:MM' (relative) or 'HH:MM' (direct).";
+        var gTail = tabBalloon.add("group");
+        gTail.add("statictext", undefined, "Tail Style:").preferredSize = [90, 18];
+        var tailLabels = [];
+        for (var ti = 0; ti < TAIL_STYLE_OPTIONS.length; ti++) tailLabels.push(TAIL_STYLE_OPTIONS[ti].label);
+        var ddTailStyle = gTail.add("dropdownlist", undefined, tailLabels);
+        ddTailStyle.preferredSize = [150, 22];
+        ddTailStyle.selection = 0;
+        var chkSmartTail = gTail.add("checkbox", undefined, "Smart Group");
+        chkSmartTail.value = false;
 
-        var grpRealDelay = pnlTiming.add("group");
-        grpRealDelay.orientation = "row";
-        grpRealDelay.alignChildren = ["left", "center"];
-        var lblRealDelay = grpRealDelay.add("statictext", undefined, "Real Delay (s):");
-        lblRealDelay.preferredSize.width = 92;
-        lblRealDelay.helpTip = "Actual After Effects timeline delay (in seconds) between bubbles appearing. Individual messages in .JSON can override this with 'realDelay'.";
-        var sldRealDelay = grpRealDelay.add("slider", undefined, 1.0, 0.1, 10.0);
-        sldRealDelay.preferredSize.width = 115;
-        var inpRealDelay = grpRealDelay.add("edittext", undefined, "1");
-        inpRealDelay.characters = 4;
+        var gTailDim = tabBalloon.add("group");
+        gTailDim.add("statictext", undefined, "Tail Len / Curve:").preferredSize = [95, 18];
+        var inpTailLen = gTailDim.add("edittext", undefined, "36"); inpTailLen.preferredSize = [48, 22];
+        var inpTailCurve = gTailDim.add("edittext", undefined, "45"); inpTailCurve.preferredSize = [48, 22];
+        gTailDim.add("statictext", undefined, "Width:");
+        var inpTailWidth = gTailDim.add("edittext", undefined, "2.4"); inpTailWidth.preferredSize = [44, 22];
 
-        // 1C. Scripted Messages Schedule Preview
-        var pnlPreview = tabChat.add("panel", undefined, "Scripted Messages Schedule (Preview)");
-        pnlPreview.orientation = "column";
-        pnlPreview.alignChildren = ["fill", "fill"];
-        pnlPreview.spacing = 4;
-        pnlPreview.margins = [8, 12, 8, 8];
-
-        var lstMessages = pnlPreview.add("listbox", undefined, [], {
-            multiselect: false
-        });
-        lstMessages.preferredSize = [320, 125];
-        lstMessages.helpTip = "Live schedule preview showing [Direction] [Calculated Clock Time] (@AE Timeline Sec / +RealDelay) : Message Text";
-
-        // =================================================================
-        // TAB 2: APPEARANCE (Typography, Sizing, Colors, Read Receipts)
-        // =================================================================
-        var tabStyle = tpanel.add("tab", undefined, "Appearance");
+        // ---------------------------------------------------------------------
+        // TAB 3: STYLE & COLORS
+        // ---------------------------------------------------------------------
+        var tabStyle = tpanel.add("tab", undefined, "Style & Colors");
         tabStyle.orientation = "column";
         tabStyle.alignChildren = ["fill", "top"];
         tabStyle.spacing = 6;
-        tabStyle.margins = 8;
+        tabStyle.margins = 10;
 
-        var pnlTypo = tabStyle.add("panel", undefined, "Typography & Bubble Dimensions");
-        pnlTypo.orientation = "column";
-        pnlTypo.alignChildren = ["fill", "top"];
-        pnlTypo.spacing = 4;
-        pnlTypo.margins = [10, 14, 10, 8];
+        var gFont = tabStyle.add("group");
+        gFont.add("statictext", undefined, "Font:").preferredSize = [70, 18];
+        var fontNames = [];
+        for (var fi = 0; fi < FONTS.length; fi++) fontNames.push(FONTS[fi].name);
+        var ddFont = gFont.add("dropdownlist", undefined, fontNames);
+        ddFont.preferredSize = [170, 22];
+        ddFont.selection = 0;
+        var ddWrap = gFont.add("dropdownlist", undefined, TEXT_WRAP_OPTIONS);
+        ddWrap.preferredSize = [80, 22];
+        ddWrap.selection = 0;
 
-        var grpFont = pnlTypo.add("group");
-        grpFont.orientation = "row";
-        grpFont.alignChildren = ["left", "center"];
-        var lblFont = grpFont.add("statictext", undefined, "Font:");
-        lblFont.preferredSize.width = 72;
-        var dropFont = grpFont.add("dropdownlist", undefined, FONT_NAMES);
-        dropFont.selection = 0;
-        dropFont.alignment = ["fill", "center"];
+        var gEmojiFont = tabStyle.add("group");
+        gEmojiFont.add("statictext", undefined, "Emoji Font:").preferredSize = [70, 18];
+        var eFontNames = [];
+        for (var efi = 0; efi < EMOJI_FONTS.length; efi++) eFontNames.push(EMOJI_FONTS[efi].name);
+        var ddEmojiFont = gEmojiFont.add("dropdownlist", undefined, eFontNames);
+        ddEmojiFont.preferredSize = [200, 22];
+        ddEmojiFont.selection = 0;
 
-        var grpEmoji = pnlTypo.add("group");
-        grpEmoji.orientation = "row";
-        grpEmoji.alignChildren = ["left", "center"];
-        var lblEmoji = grpEmoji.add("statictext", undefined, "Emoji Font:");
-        lblEmoji.preferredSize.width = 72;
-        var dropEmojiFont = grpEmoji.add("dropdownlist", undefined, EMOJI_FONT_NAMES);
-        dropEmojiFont.selection = 0;
-        dropEmojiFont.alignment = ["fill", "center"];
+        var gTypo = tabStyle.add("group");
+        gTypo.add("statictext", undefined, "Text Size:").preferredSize = [70, 18];
+        var inpTextSize = gTypo.add("edittext", undefined, "20"); inpTextSize.preferredSize = [42, 22];
+        gTypo.add("statictext", undefined, "Max W:");
+        var inpMaxW = gTypo.add("edittext", undefined, "320"); inpMaxW.preferredSize = [48, 22];
+        gTypo.add("statictext", undefined, "Gap:");
+        var inpGap = gTypo.add("edittext", undefined, "22"); inpGap.preferredSize = [42, 22];
 
-        var grpWrap = pnlTypo.add("group");
-        grpWrap.orientation = "row";
-        grpWrap.alignChildren = ["left", "center"];
-        var lblWrap = grpWrap.add("statictext", undefined, "Text Wrap:");
-        lblWrap.preferredSize.width = 72;
-        var dropTextWrap = grpWrap.add("dropdownlist", undefined, TEXT_WRAP_MODES);
-        dropTextWrap.selection = 0;
-        dropTextWrap.alignment = ["fill", "center"];
-        dropTextWrap.helpTip = "Text wrapping mode for chat bubbles ('pretty' avoids orphans, 'balance' equalizes line lengths, 'auto' is greedy, 'none' disables wrapping). Individual bubbles can also override this in JSON.";
+        var gStroke = tabStyle.add("group");
+        gStroke.add("statictext", undefined, "Stroke:").preferredSize = [70, 18];
+        var strokeLabels = [];
+        for (var si = 0; si < STROKE_STYLE_OPTIONS.length; si++) strokeLabels.push(STROKE_STYLE_OPTIONS[si].label);
+        var ddStroke = gStroke.add("dropdownlist", undefined, strokeLabels);
+        ddStroke.preferredSize = [140, 22];
+        ddStroke.selection = 0;
+        gStroke.add("statictext", undefined, "Width:");
+        var inpStrokeW = gStroke.add("edittext", undefined, "4"); inpStrokeW.preferredSize = [42, 22];
 
-        // Bubble Width
-        var grpW = pnlTypo.add("group");
-        grpW.orientation = "row";
-        grpW.alignChildren = ["left", "center"];
-        var lblW = grpW.add("statictext", undefined, "Bubble Width:");
-        lblW.preferredSize.width = 92;
-        var sldWidth = grpW.add("slider", undefined, 360, 140, 1400);
-        sldWidth.preferredSize.width = 115;
-        var inpWidth = grpW.add("edittext", undefined, "360");
-        inpWidth.characters = 4;
+        var stateColors = {
+            sentFill:       hexToRgb("#FFE066"),
+            sentStroke:     hexToRgb("#111827"),
+            sentText:       hexToRgb("#111827"),
+            sentTime:       hexToRgb("#4B5563"),
+            receivedFill:   hexToRgb("#FFFFFF"),
+            receivedStroke: hexToRgb("#111827"),
+            receivedText:   hexToRgb("#111827"),
+            receivedTime:   hexToRgb("#6B7280"),
+            reactionFill:   hexToRgb("#FFFFFF"),
+            reactionStroke: hexToRgb("#111827"),
+            screenBg:       hexToRgb("#F8FAFC")
+        };
 
-        // Max Bubble Width
-        var grpMaxW = pnlTypo.add("group");
-        grpMaxW.orientation = "row";
-        grpMaxW.alignChildren = ["left", "center"];
-        var lblMaxW = grpMaxW.add("statictext", undefined, "Max Width:");
-        lblMaxW.preferredSize.width = 92;
-        var sldMaxWidth = grpMaxW.add("slider", undefined, 410, 160, 1600);
-        sldMaxWidth.preferredSize.width = 115;
-        var inpMaxWidth = grpMaxW.add("edittext", undefined, "410");
-        inpMaxWidth.characters = 4;
+        var gColSent = tabStyle.add("group");
+        gColSent.add("statictext", undefined, "Sent Fill / Stroke:").preferredSize = [110, 18];
+        var inpSentFill = gColSent.add("edittext", undefined, "#FFE066"); inpSentFill.preferredSize = [72, 22];
+        var inpSentStroke = gColSent.add("edittext", undefined, "#111827"); inpSentStroke.preferredSize = [72, 22];
+        var inpSentText = gColSent.add("edittext", undefined, "#111827"); inpSentText.preferredSize = [72, 22];
 
-        // Text Size
-        var grpTS = pnlTypo.add("group");
-        grpTS.orientation = "row";
-        grpTS.alignChildren = ["left", "center"];
-        var lblTS = grpTS.add("statictext", undefined, "Text Size:");
-        lblTS.preferredSize.width = 92;
-        var sldTextSize = grpTS.add("slider", undefined, 22, 12, 110);
-        sldTextSize.preferredSize.width = 115;
-        var inpTextSize = grpTS.add("edittext", undefined, "22");
-        inpTextSize.characters = 4;
+        var gColRec = tabStyle.add("group");
+        gColRec.add("statictext", undefined, "Recv Fill / Stroke:").preferredSize = [110, 18];
+        var inpRecFill = gColRec.add("edittext", undefined, "#FFFFFF"); inpRecFill.preferredSize = [72, 22];
+        var inpRecStroke = gColRec.add("edittext", undefined, "#111827"); inpRecStroke.preferredSize = [72, 22];
+        var inpRecText = gColRec.add("edittext", undefined, "#111827"); inpRecText.preferredSize = [72, 22];
 
-        // Inner Padding
-        var grpPad = pnlTypo.add("group");
-        grpPad.orientation = "row";
-        grpPad.alignChildren = ["left", "center"];
-        var lblPad = grpPad.add("statictext", undefined, "Inner Padding:");
-        lblPad.preferredSize.width = 92;
-        var sldPad = grpPad.add("slider", undefined, 18, 8, 100);
-        sldPad.preferredSize.width = 115;
-        var inpPad = grpPad.add("edittext", undefined, "18");
-        inpPad.characters = 4;
+        var gColReact = tabStyle.add("group");
+        gColReact.add("statictext", undefined, "Reaction Fill / Ink:").preferredSize = [110, 18];
+        var inpReactFill = gColReact.add("edittext", undefined, "#FFFFFF"); inpReactFill.preferredSize = [72, 22];
+        var inpReactStroke = gColReact.add("edittext", undefined, "#111827"); inpReactStroke.preferredSize = [72, 22];
 
-        // Line Spacing %
-        var grpLead = pnlTypo.add("group");
-        grpLead.orientation = "row";
-        grpLead.alignChildren = ["left", "center"];
-        var lblLead = grpLead.add("statictext", undefined, "Leading (%):");
-        lblLead.preferredSize.width = 92;
-        var sldLead = grpLead.add("slider", undefined, 130, 90, 220);
-        sldLead.preferredSize.width = 115;
-        var inpLead = grpLead.add("edittext", undefined, "130");
-        inpLead.characters = 4;
-
-        // Vertical Gap Between Bubbles
-        var grpGap = pnlTypo.add("group");
-        grpGap.orientation = "row";
-        grpGap.alignChildren = ["left", "center"];
-        var lblGap = grpGap.add("statictext", undefined, "Bubble Gap:");
-        lblGap.preferredSize.width = 92;
-        var sldGap = grpGap.add("slider", undefined, 14, 4, 100);
-        sldGap.preferredSize.width = 115;
-        var inpGap = grpGap.add("edittext", undefined, "14");
-        inpGap.characters = 4;
-
-        // Bubble Colors (Sent & Received)
-        var pnlColors = tabStyle.add("panel", undefined, "Bubble & Text Colors");
-        pnlColors.orientation = "column";
-        pnlColors.alignChildren = ["fill", "top"];
-        pnlColors.spacing = 4;
-        pnlColors.margins = [10, 14, 10, 8];
-
-        var grpSentCols = pnlColors.add("group");
-        grpSentCols.orientation = "row";
-        grpSentCols.alignChildren = ["left", "center"];
-        grpSentCols.spacing = 6;
-        var lblSentCol = grpSentCols.add("statictext", undefined, "Sent (Right):");
-        lblSentCol.preferredSize.width = 82;
-        var btnSentBubbleCol = grpSentCols.add("button", undefined, "#D3E3FD");
-        btnSentBubbleCol.preferredSize = [82, 24];
-        btnSentBubbleCol.helpTip = "Sent Bubble Background Color";
-        var btnSentTextCol = grpSentCols.add("button", undefined, "#041E49");
-        btnSentTextCol.preferredSize = [82, 24];
-        btnSentTextCol.helpTip = "Sent Bubble Text Color";
-
-        var grpRecvCols = pnlColors.add("group");
-        grpRecvCols.orientation = "row";
-        grpRecvCols.alignChildren = ["left", "center"];
-        grpRecvCols.spacing = 6;
-        var lblRecvCol = grpRecvCols.add("statictext", undefined, "Received (Left):");
-        lblRecvCol.preferredSize.width = 82;
-        var btnRecvBubbleCol = grpRecvCols.add("button", undefined, "#F1F3F4");
-        btnRecvBubbleCol.preferredSize = [82, 24];
-        btnRecvBubbleCol.helpTip = "Received Bubble Background Color";
-        var btnRecvTextCol = grpRecvCols.add("button", undefined, "#1F1F1F");
-        btnRecvTextCol.preferredSize = [82, 24];
-        btnRecvTextCol.helpTip = "Received Bubble Text Color";
-
-        // Status & Delivery Receipt
-        var pnlStatus = tabStyle.add("panel", undefined, "Delivery & Read Receipts (Sent Bubbles)");
-        pnlStatus.orientation = "column";
-        pnlStatus.alignChildren = ["fill", "top"];
-        pnlStatus.spacing = 4;
-        pnlStatus.margins = [10, 14, 10, 8];
-
-        var chkShowStatus = pnlStatus.add("checkbox", undefined, "Show Checkmarks (\u2713 -> \u2713\u2713 / RCS \u25CB\u2713)");
-        chkShowStatus.value = true;
-
-        var grpDeliv = pnlStatus.add("group");
-        grpDeliv.orientation = "row";
-        grpDeliv.alignChildren = ["left", "center"];
-        var lblDeliv = grpDeliv.add("statictext", undefined, "Sent->Deliv (s):");
-        lblDeliv.preferredSize.width = 92;
-        var sldDelivDelay = grpDeliv.add("slider", undefined, 0.6, 0.1, 8.0);
-        sldDelivDelay.preferredSize.width = 115;
-        var inpDelivDelay = grpDeliv.add("edittext", undefined, "0.6");
-        inpDelivDelay.characters = 4;
-
-        var grpRead = pnlStatus.add("group");
-        grpRead.orientation = "row";
-        grpRead.alignChildren = ["left", "center"];
-        var lblRead = grpRead.add("statictext", undefined, "Deliv->Read (s):");
-        lblRead.preferredSize.width = 92;
-        var sldReadDelay = grpRead.add("slider", undefined, 1.2, 0.1, 8.0);
-        sldReadDelay.preferredSize.width = 115;
-        var inpReadDelay = grpRead.add("edittext", undefined, "1.2");
-        inpReadDelay.characters = 4;
-
-        // =================================================================
-        // TAB 3: SCREEN (Visibility, Opacity, Size, Padding, Color, Radius, Auto-Scroll)
-        // =================================================================
+        // ---------------------------------------------------------------------
+        // TAB 4: SCREEN
+        // ---------------------------------------------------------------------
         var tabScreen = tpanel.add("tab", undefined, "Screen");
         tabScreen.orientation = "column";
         tabScreen.alignChildren = ["fill", "top"];
         tabScreen.spacing = 6;
-        tabScreen.margins = 8;
+        tabScreen.margins = 10;
 
-        var pnlScreen = tabScreen.add("panel", undefined, "Chat Screen Appearance");
-        pnlScreen.orientation = "column";
-        pnlScreen.alignChildren = ["fill", "top"];
-        pnlScreen.spacing = 6;
-        pnlScreen.margins = [10, 14, 10, 10];
+        var gScrVis = tabScreen.add("group");
+        var chkScrVis = gScrVis.add("checkbox", undefined, "Show Chat Screen"); chkScrVis.value = true;
+        var chkScrMask = gScrVis.add("checkbox", undefined, "Use Screen as Mask"); chkScrMask.value = true;
 
-        var chkScreenVisible = pnlScreen.add("checkbox", undefined, "Show Chat Screen Background");
-        chkScreenVisible.value = true;
+        var gScrDim = tabScreen.add("group");
+        gScrDim.add("statictext", undefined, "W x H:").preferredSize = [70, 18];
+        var inpScrW = gScrDim.add("edittext", undefined, "460"); inpScrW.preferredSize = [55, 22];
+        var inpScrH = gScrDim.add("edittext", undefined, "820"); inpScrH.preferredSize = [55, 22];
+        gScrDim.add("statictext", undefined, "Pad:");
+        var inpScrPad = gScrDim.add("edittext", undefined, "24"); inpScrPad.preferredSize = [42, 22];
+        gScrDim.add("statictext", undefined, "Rad:");
+        var inpScrRad = gScrDim.add("edittext", undefined, "36"); inpScrRad.preferredSize = [42, 22];
 
-        var chkScreenAsMask = pnlScreen.add("checkbox", undefined, "Use Screen as Mask");
-        chkScreenAsMask.value = true;
-        chkScreenAsMask.helpTip = "Use the screen boundaries and corner radius as a mask. When enabled, no message bubbles are visible outside the screen, regardless of screen visibility or opacity.";
+        var gScrCol = tabScreen.add("group");
+        gScrCol.add("statictext", undefined, "BG Hex:").preferredSize = [70, 18];
+        var inpScrBg = gScrCol.add("edittext", undefined, "#F8FAFC"); inpScrBg.preferredSize = [75, 22];
+        gScrCol.add("statictext", undefined, "Opacity %:");
+        var inpScrOp = gScrCol.add("edittext", undefined, "100"); inpScrOp.preferredSize = [48, 22];
 
-        // Screen Opacity
-        var grpScrOp = pnlScreen.add("group");
-        grpScrOp.orientation = "row";
-        grpScrOp.alignChildren = ["left", "center"];
-        var lblScrOp = grpScrOp.add("statictext", undefined, "Opacity (%):");
-        lblScrOp.preferredSize.width = 98;
-        var sldScreenOpacity = grpScrOp.add("slider", undefined, 100, 0, 100);
-        sldScreenOpacity.preferredSize.width = 115;
-        var inpScreenOpacity = grpScrOp.add("edittext", undefined, "100");
-        inpScreenOpacity.characters = 4;
+        var gScrScroll = tabScreen.add("group");
+        var chkAutoScroll = gScrScroll.add("checkbox", undefined, "Auto-Scroll"); chkAutoScroll.value = true;
+        var chkClipOverflow = gScrScroll.add("checkbox", undefined, "Clip Overflow"); chkClipOverflow.value = true;
+        gScrScroll.add("statictext", undefined, "Frames:");
+        var inpScrollFrames = gScrScroll.add("edittext", undefined, "8"); inpScrollFrames.preferredSize = [42, 22];
 
-        // Screen Width
-        var grpScrW = pnlScreen.add("group");
-        grpScrW.orientation = "row";
-        grpScrW.alignChildren = ["left", "center"];
-        var lblScrW = grpScrW.add("statictext", undefined, "Screen Width:");
-        lblScrW.preferredSize.width = 98;
-        var sldScreenWidth = grpScrW.add("slider", undefined, 540, 280, 2160);
-        sldScreenWidth.preferredSize.width = 115;
-        var inpScreenWidth = grpScrW.add("edittext", undefined, "540");
-        inpScreenWidth.characters = 4;
-
-        // Screen Height
-        var grpScrH = pnlScreen.add("group");
-        grpScrH.orientation = "row";
-        grpScrH.alignChildren = ["left", "center"];
-        var lblScrH = grpScrH.add("statictext", undefined, "Screen Height:");
-        lblScrH.preferredSize.width = 98;
-        var sldScreenHeight = grpScrH.add("slider", undefined, 940, 360, 3840);
-        sldScreenHeight.preferredSize.width = 115;
-        var inpScreenHeight = grpScrH.add("edittext", undefined, "940");
-        inpScreenHeight.characters = 4;
-
-        // Screen Inner Padding
-        var grpScrPad = pnlScreen.add("group");
-        grpScrPad.orientation = "row";
-        grpScrPad.alignChildren = ["left", "center"];
-        var lblScrPad = grpScrPad.add("statictext", undefined, "Inner Padding:");
-        lblScrPad.preferredSize.width = 98;
-        var sldScreenPad = grpScrPad.add("slider", undefined, 28, 0, 200);
-        sldScreenPad.preferredSize.width = 115;
-        var inpScreenPad = grpScrPad.add("edittext", undefined, "28");
-        inpScreenPad.characters = 4;
-
-        // Screen Corner Roundness
-        var grpScrRad = pnlScreen.add("group");
-        grpScrRad.orientation = "row";
-        grpScrRad.alignChildren = ["left", "center"];
-        var lblScrRad = grpScrRad.add("statictext", undefined, "Corner Roundness:");
-        lblScrRad.preferredSize.width = 98;
-        var sldScreenRadius = grpScrRad.add("slider", undefined, 44, 0, 240);
-        sldScreenRadius.preferredSize.width = 115;
-        var inpScreenRadius = grpScrRad.add("edittext", undefined, "44");
-        inpScreenRadius.characters = 4;
-
-        // Screen Background Color
-        var grpScrCol = pnlScreen.add("group");
-        grpScrCol.orientation = "row";
-        grpScrCol.alignChildren = ["left", "center"];
-        var lblScrCol = grpScrCol.add("statictext", undefined, "Background Color:");
-        lblScrCol.preferredSize.width = 98;
-        var btnScreenBgCol = grpScrCol.add("button", undefined, "#F8F9FA");
-        btnScreenBgCol.preferredSize = [100, 24];
-
-        // Overflow & Auto-Scrolling Panel
-        var pnlScroll = tabScreen.add("panel", undefined, "Overflow & Automatic Chat Scrolling");
-        pnlScroll.orientation = "column";
-        pnlScroll.alignChildren = ["fill", "top"];
-        pnlScroll.spacing = 6;
-        pnlScroll.margins = [10, 14, 10, 10];
-
-        var chkAutoScroll = pnlScroll.add("checkbox", undefined, "Auto-Scroll Chat When Bubbles Overflow Screen");
-        chkAutoScroll.value = true;
-        chkAutoScroll.helpTip = "Automatically scrolls the conversation upward once bubbles exceed (Screen Height - 2 * Inner Padding)";
-
-        var chkClipToScreen = pnlScroll.add("checkbox", undefined, "Fade / Clip Bubbles Exiting Top & Bottom of Screen");
-        chkClipToScreen.value = true;
-
-        chkScreenAsMask.onClick = function () {
-            chkClipToScreen.value = this.value;
-        };
-        chkClipToScreen.onClick = function () {
-            chkScreenAsMask.value = this.value;
-        };
-
-        var grpScrollSmooth = pnlScroll.add("group");
-        grpScrollSmooth.orientation = "row";
-        grpScrollSmooth.alignChildren = ["left", "center"];
-        var lblScrollSmooth = grpScrollSmooth.add("statictext", undefined, "Scroll Smooth (f):");
-        lblScrollSmooth.preferredSize.width = 98;
-        var sldScrollSmooth = grpScrollSmooth.add("slider", undefined, 12, 1, 45);
-        sldScrollSmooth.preferredSize.width = 115;
-        var inpScrollSmooth = grpScrollSmooth.add("edittext", undefined, "12");
-        inpScrollSmooth.characters = 4;
-
-        // =================================================================
-        // TAB 4: ANIMATION (Entrance & iOS 18 Text Animator)
-        // =================================================================
+        // ---------------------------------------------------------------------
+        // TAB 5: ANIMATION
+        // ---------------------------------------------------------------------
         var tabAnim = tpanel.add("tab", undefined, "Animation");
         tabAnim.orientation = "column";
         tabAnim.alignChildren = ["fill", "top"];
         tabAnim.spacing = 6;
-        tabAnim.margins = 8;
+        tabAnim.margins = 10;
 
-        var pnlEntrance = tabAnim.add("panel", undefined, "Bubble Entrance Animation");
-        pnlEntrance.orientation = "column";
-        pnlEntrance.alignChildren = ["fill", "top"];
-        pnlEntrance.spacing = 6;
-        pnlEntrance.margins = [10, 14, 10, 10];
+        var gAnimStyle = tabAnim.add("group");
+        gAnimStyle.add("statictext", undefined, "Balloon Anim:").preferredSize = [90, 18];
+        var animLabels = [];
+        for (var ai = 0; ai < ANIM_STYLE_OPTIONS.length; ai++) animLabels.push(ANIM_STYLE_OPTIONS[ai].label);
+        var ddAnimStyle = gAnimStyle.add("dropdownlist", undefined, animLabels);
+        ddAnimStyle.preferredSize = [210, 22];
+        ddAnimStyle.selection = 0;
 
-        var chkEntranceAnim = pnlEntrance.add("checkbox", undefined, "Pop-In Grow Animation from Tail Corner");
-        chkEntranceAnim.value = true;
+        var gInOut = tabAnim.add("group");
+        var chkEnableIn = gInOut.add("checkbox", undefined, "Fade/Draw In (s):"); chkEnableIn.value = true;
+        var inpInTime = gInOut.add("edittext", undefined, "0.45"); inpInTime.preferredSize = [50, 22];
+        var chkEnableOut = gInOut.add("checkbox", undefined, "Out (s):"); chkEnableOut.value = false;
+        var inpOutTime = gInOut.add("edittext", undefined, "0.45"); inpOutTime.preferredSize = [50, 22];
 
-        var grpGrow = pnlEntrance.add("group");
-        grpGrow.orientation = "row";
-        grpGrow.alignChildren = ["left", "center"];
-        var lblGrow = grpGrow.add("statictext", undefined, "Grow Frames:");
-        lblGrow.preferredSize.width = 95;
-        var sldGrowDur = grpGrow.add("slider", undefined, 12, 3, 45);
-        sldGrowDur.preferredSize.width = 115;
-        var inpGrowDur = grpGrow.add("edittext", undefined, "12");
-        inpGrowDur.characters = 4;
+        var gTextFx = tabAnim.add("group");
+        gTextFx.add("statictext", undefined, "Text Effect:").preferredSize = [90, 18];
+        var ddTextFx = gTextFx.add("dropdownlist", undefined, TEXT_EFFECT_OPTIONS);
+        ddTextFx.preferredSize = [120, 22];
+        ddTextFx.selection = 0;
 
-        var grpType = pnlEntrance.add("group");
-        grpType.orientation = "row";
-        grpType.alignChildren = ["left", "center"];
-        var lblType = grpType.add("statictext", undefined, "Typewriter (c/s):");
-        lblType.preferredSize.width = 95;
-        var sldTypewriter = grpType.add("slider", undefined, 0, 0, 80);
-        sldTypewriter.preferredSize.width = 115;
-        var inpTypewriter = grpType.add("edittext", undefined, "0");
-        inpTypewriter.characters = 4;
-
-        var pnlTextAnim = tabAnim.add("panel", undefined, "Default Text Animation (iOS 18 Style)");
-        pnlTextAnim.orientation = "column";
-        pnlTextAnim.alignChildren = ["fill", "top"];
-        pnlTextAnim.spacing = 5;
-        pnlTextAnim.margins = [10, 14, 10, 10];
-
-        var grpAnimChks = pnlTextAnim.add("group");
-        grpAnimChks.orientation = "row";
-        grpAnimChks.alignChildren = ["left", "center"];
-        grpAnimChks.spacing = 12;
-        var chkNod = grpAnimChks.add("checkbox", undefined, "Nod");
-        var chkShake = grpAnimChks.add("checkbox", undefined, "Shake");
-        var chkBlink = grpAnimChks.add("checkbox", undefined, "Blink");
-        var chkDecay = grpAnimChks.add("checkbox", undefined, "Settle (Decay)");
-        chkDecay.value = true;
-
-        var grpSpd = pnlTextAnim.add("group");
-        grpSpd.orientation = "row";
-        grpSpd.alignChildren = ["left", "center"];
-        var lblSpd = grpSpd.add("statictext", undefined, "Anim Speed:");
-        lblSpd.preferredSize.width = 95;
-        var sldSpeed = grpSpd.add("slider", undefined, 3, 1, 15);
-        sldSpeed.preferredSize.width = 115;
-        var inpSpeed = grpSpd.add("edittext", undefined, "3");
-        inpSpeed.characters = 4;
-
-        var grpInt = pnlTextAnim.add("group");
-        grpInt.orientation = "row";
-        grpInt.alignChildren = ["left", "center"];
-        var lblInt = grpInt.add("statictext", undefined, "Intensity:");
-        lblInt.preferredSize.width = 95;
-        var sldIntensity = grpInt.add("slider", undefined, 16, 2, 60);
-        sldIntensity.preferredSize.width = 115;
-        var inpIntensity = grpInt.add("edittext", undefined, "16");
-        inpIntensity.characters = 4;
-
-        // =================================================================
-        // TAB 5: HELP (.JSON Format Guide & Font Links)
-        // =================================================================
-        var tabHelp = tpanel.add("tab", undefined, "Help");
+        // ---------------------------------------------------------------------
+        // TAB 6: HELP & COMPANION TOOLS
+        // ---------------------------------------------------------------------
+        var tabHelp = tpanel.add("tab", undefined, "Help & Tools");
         tabHelp.orientation = "column";
         tabHelp.alignChildren = ["fill", "top"];
         tabHelp.spacing = 6;
-        tabHelp.margins = 8;
+        tabHelp.margins = 10;
 
-        var pnlJsonGuide = tabHelp.add("panel", undefined, "Conversation .JSON & Timestamp Syntax");
-        pnlJsonGuide.orientation = "column";
-        pnlJsonGuide.alignChildren = ["fill", "top"];
-        pnlJsonGuide.spacing = 3;
-        pnlJsonGuide.margins = [10, 14, 10, 8];
+        var helpDesc = tabHelp.add("statictext", undefined,
+            "Powered by AE-comic-text-bubble, AE-text-precomp, AE-Align-AnchorPoint,\nAE-advanced-text-wrap, AE-replace-color-emojis & AE-Text-Highlight.\nAdd 'reactions': [{'emoji':'❤️','count':1,'delay':0.4}] to any message!",
+            { multiline: true }
+        );
+        helpDesc.preferredSize = [320, 56];
 
-        pnlJsonGuide.add("statictext", undefined, "1. Place conversation .JSON files in the /conversation/ folder.");
-        pnlJsonGuide.add("statictext", undefined, "2. 'header' stores platform, screen, initialTimestamp & delays.");
-        pnlJsonGuide.add("statictext", undefined, "3. Real Delay: 'realDelay': 2.0 overrides timeline gap (seconds).");
-        pnlJsonGuide.add("statictext", undefined, "4. Fake Timestamp: '+00:05' adds to previous; '14:32' sets exact.");
-        pnlJsonGuide.add("statictext", undefined, "5. Future RCS ready: type 'text'|'image'|'video'|'carousel'|'buttons'.");
+        var gLinks1 = tabHelp.add("group");
+        var btnLnkComic = gLinks1.add("button", undefined, "AE-comic-text-bubble");
+        var btnLnkPrecomp = gLinks1.add("button", undefined, "AE-text-precomp");
+        var btnLnkAlign = gLinks1.add("button", undefined, "AE-Align-AnchorPoint");
 
-        var pnlEmojiNote = tabHelp.add("panel", undefined, "Note on Color Emojis in After Effects");
-        pnlEmojiNote.orientation = "column";
-        pnlEmojiNote.alignChildren = ["fill", "top"];
-        pnlEmojiNote.spacing = 2;
-        pnlEmojiNote.margins = [10, 14, 10, 8];
+        var gLinks2 = tabHelp.add("group");
+        var btnLnkEmojis = gLinks2.add("button", undefined, "AE-replace-color-emojis");
+        var btnLnkWrap = gLinks2.add("button", undefined, "AE-advanced-text-wrap");
+        var btnLnkDemo = gLinks2.add("button", undefined, "Live Web Demo");
 
-        pnlEmojiNote.add("statictext", undefined, "Note: Adobe After Effects does not support color emojis natively yet.");
-        pnlEmojiNote.add("statictext", undefined, "Emoji fonts render as monochrome glyphs tinted by the text fill color.");
+        // Footer Actions
+        var pnlFooter = win.add("panel", undefined, "Generate");
+        pnlFooter.orientation = "column";
+        pnlFooter.alignChildren = ["fill", "top"];
+        pnlFooter.spacing = 6;
+        pnlFooter.margins = 8;
 
-        var pnlHelpLinks = tabHelp.add("panel", undefined, "Fonts & Repository Links");
-        pnlHelpLinks.orientation = "column";
-        pnlHelpLinks.alignChildren = ["fill", "top"];
-        pnlHelpLinks.spacing = 4;
-        pnlHelpLinks.margins = [10, 14, 10, 8];
+        var chkReplace = pnlFooter.add("checkbox", undefined, "Replace existing chat rig in active comp");
+        chkReplace.value = true;
 
-        function openURL(url) {
-            try {
-                if ($.os.toLowerCase().indexOf("win") !== -1) {
-                    system.callSystem('cmd.exe /c start "" "' + url + '"');
-                } else {
-                    system.callSystem('open "' + url + '"');
+        var gBtns = pnlFooter.add("group");
+        gBtns.orientation = "row";
+        gBtns.alignChildren = ["fill", "center"];
+        var btnGenerate = gBtns.add("button", undefined, "Generate Scripted Comic Chat");
+        btnGenerate.preferredSize = [220, 30];
+        var btnRemove = gBtns.add("button", undefined, "Remove Chat Rig");
+        btnRemove.preferredSize = [120, 30];
+
+        // ---------------------------------------------------------------------
+        // UI <-> STATE SYNC HELPERS
+        // ---------------------------------------------------------------------
+        function selectDropdownById(dd, optsArr, targetId) {
+            for (var i = 0; i < optsArr.length; i++) {
+                if (optsArr[i].id === targetId) { dd.selection = i; return; }
+            }
+            dd.selection = 0;
+        }
+
+        function applyPresetToUI(pName) {
+            var p = PRESETS[pName];
+            if (!p) return;
+            selectDropdownById(ddGeom, GEOMETRY_OPTIONS, p.geometry || "rounded");
+            inpPadX.text = String(p.padX !== undefined ? p.padX : 26);
+            inpPadY.text = String(p.padY !== undefined ? p.padY : 18);
+            inpRadius.text = String(p.cornerRadius !== undefined ? p.cornerRadius : 22);
+            inpWobWaves.text = String(p.wobblyWaves !== undefined ? p.wobblyWaves : 0);
+            inpWobDepth.text = String(p.wobblyDepth !== undefined ? p.wobblyDepth : 0);
+            selectDropdownById(ddTailStyle, TAIL_STYLE_OPTIONS, p.tailStyle || "curved_triangle");
+            inpTailLen.text = String(p.tailLength !== undefined ? p.tailLength : 36);
+            inpTailWidth.text = String(p.tailStartWidth !== undefined ? p.tailStartWidth : 2.4);
+            inpTailCurve.text = String(p.tailCurve !== undefined ? p.tailCurve : 45);
+            selectDropdownById(ddStroke, STROKE_STYLE_OPTIONS, p.strokeStyle || "solid");
+            inpStrokeW.text = String(p.strokeWidth !== undefined ? p.strokeWidth : 4);
+            selectDropdownById(ddAnimStyle, ANIM_STYLE_OPTIONS, p.animStyle || "clementine");
+            inpGap.text = String(p.bubbleGap !== undefined ? p.bubbleGap : 22);
+
+            if (p.sentFill) inpSentFill.text = p.sentFill;
+            if (p.sentStroke) inpSentStroke.text = p.sentStroke;
+            if (p.sentText) inpSentText.text = p.sentText;
+            if (p.receivedFill) inpRecFill.text = p.receivedFill;
+            if (p.receivedStroke) inpRecStroke.text = p.receivedStroke;
+            if (p.receivedText) inpRecText.text = p.receivedText;
+            if (p.reactionFill) inpReactFill.text = p.reactionFill;
+            if (p.reactionStroke) inpReactStroke.text = p.reactionStroke;
+            if (p.screenBg) inpScrBg.text = p.screenBg;
+        }
+
+        function loadHeaderToUI(data) {
+            if (!data || !data.header) return;
+            var h = data.header;
+            inpTitle.text = h.title || "Scripted Comic Chat";
+            chkShowTs.value = (h.showTimestamps !== false);
+            inpInitTs.text = h.initialTimestamp || "14:20";
+            ddTimeFmt.selection = (h.timeFormat === "12h") ? 1 : 0;
+            inpRealDelay.text = String(h.realDelayBetweenBubbles !== undefined ? h.realDelayBetweenBubbles : 1.0);
+            inpFakeDelay.text = h.fakeDelayBetweenBubbles || "+00:01";
+            chkShowReact.value = (h.showReactions !== false);
+            inpReactDelay.text = String(h.reactionDelay !== undefined ? h.reactionDelay : 0.45);
+            inpSeed.text = String(h.seed !== undefined ? h.seed : 48271);
+
+            if (h.preset && PRESETS[h.preset]) {
+                for (var pi = 0; pi < presetKeys.length; pi++) {
+                    if (presetKeys[pi] === h.preset) { ddPreset.selection = pi; break; }
                 }
-            } catch (e) {
-                alert("Open URL:\n" + url);
+            }
+
+            var b = h.balloon || {};
+            selectDropdownById(ddGeom, GEOMETRY_OPTIONS, b.geometry || "rounded");
+            inpPadX.text = String(b.padX !== undefined ? b.padX : 26);
+            inpPadY.text = String(b.padY !== undefined ? b.padY : 18);
+            inpRadius.text = String(b.cornerRadius !== undefined ? b.cornerRadius : 22);
+            inpWobWaves.text = String(b.wobblyWaves !== undefined ? b.wobblyWaves : 0);
+            inpWobDepth.text = String(b.wobblyDepth !== undefined ? b.wobblyDepth : 0);
+            selectDropdownById(ddTailStyle, TAIL_STYLE_OPTIONS, b.tailStyle || "curved_triangle");
+            chkSmartTail.value = Boolean(b.smartGroupTails);
+            inpTailLen.text = String(b.tailLength !== undefined ? b.tailLength : 36);
+            inpTailCurve.text = String(b.tailCurve !== undefined ? b.tailCurve : 45);
+            inpTailWidth.text = String(b.tailStartWidth !== undefined ? b.tailStartWidth : 2.4);
+
+            var ty = h.typography || {};
+            if (ty.fontFamily) {
+                for (var fi = 0; fi < FONTS.length; fi++) {
+                    if (FONTS[fi].name === ty.fontFamily) { ddFont.selection = fi; break; }
+                }
+            }
+            if (ty.textWrap) {
+                for (var wi = 0; wi < TEXT_WRAP_OPTIONS.length; wi++) {
+                    if (TEXT_WRAP_OPTIONS[wi] === ty.textWrap) { ddWrap.selection = wi; break; }
+                }
+            }
+            inpTextSize.text = String(ty.textSize !== undefined ? ty.textSize : 20);
+            inpMaxW.text = String(ty.maxBubbleWidth !== undefined ? ty.maxBubbleWidth : 320);
+            inpGap.text = String(ty.bubbleGap !== undefined ? ty.bubbleGap : 22);
+
+            var ap = h.appearance || {};
+            selectDropdownById(ddStroke, STROKE_STYLE_OPTIONS, ap.strokeStyle || "solid");
+            inpStrokeW.text = String(ap.strokeWidth !== undefined ? ap.strokeWidth : 4);
+            var cols = ap.colors || {};
+            inpSentFill.text = cols.sentFill || "#FFE066";
+            inpSentStroke.text = cols.sentStroke || "#111827";
+            inpSentText.text = cols.sentText || "#111827";
+            inpRecFill.text = cols.receivedFill || "#FFFFFF";
+            inpRecStroke.text = cols.receivedStroke || "#111827";
+            inpRecText.text = cols.receivedText || "#111827";
+            inpReactFill.text = cols.reactionFill || "#FFFFFF";
+            inpReactStroke.text = cols.reactionStroke || "#111827";
+
+            var sc = h.screen || {};
+            chkScrVis.value = (sc.visible !== false);
+            chkScrMask.value = (sc.useScreenAsMask !== false);
+            inpScrW.text = String(sc.width !== undefined ? sc.width : 460);
+            inpScrH.text = String(sc.height !== undefined ? sc.height : 820);
+            inpScrPad.text = String(sc.innerPadding !== undefined ? sc.innerPadding : 24);
+            inpScrRad.text = String(sc.cornerRadius !== undefined ? sc.cornerRadius : 36);
+            inpScrBg.text = sc.backgroundColor || "#F8FAFC";
+            inpScrOp.text = String(sc.opacity !== undefined ? sc.opacity : 100);
+            chkAutoScroll.value = (sc.autoScroll !== false);
+            chkClipOverflow.value = (sc.clipOverflow !== false);
+            inpScrollFrames.text = String(sc.scrollDurationFrames !== undefined ? sc.scrollDurationFrames : 8);
+
+            var an = h.animation || {};
+            selectDropdownById(ddAnimStyle, ANIM_STYLE_OPTIONS, an.animStyle || "clementine");
+            chkEnableIn.value = (an.enableIn !== false);
+            inpInTime.text = String(an.inTime !== undefined ? an.inTime : 0.45);
+            chkEnableOut.value = Boolean(an.enableOut);
+            inpOutTime.text = String(an.outTime !== undefined ? an.outTime : 0.45);
+            if (an.textAnimationEffect) {
+                for (var ei = 0; ei < TEXT_EFFECT_OPTIONS.length; ei++) {
+                    if (TEXT_EFFECT_OPTIONS[ei] === an.textAnimationEffect) { ddTextFx.selection = ei; break; }
+                }
             }
         }
 
-        var btnDlRoboto = pnlHelpLinks.add("button", undefined, "Google Fonts — Roboto & Open Sans");
-        btnDlRoboto.onClick = function () { openURL("https://fonts.google.com/specimen/Roboto"); };
-
-        var btnDlSFPro = pnlHelpLinks.add("button", undefined, "Apple Developer — SF Pro & Apple Emoji");
-        btnDlSFPro.onClick = function () { openURL("https://developer.apple.com/fonts/"); };
-
-        var btnDlNotoEmoji = pnlHelpLinks.add("button", undefined, "Google Fonts — Noto Color Emoji");
-        btnDlNotoEmoji.onClick = function () { openURL("https://fonts.google.com/noto/specimen/Noto+Color+Emoji"); };
-
-        var btnOpenRepo = pnlHelpLinks.add("button", undefined, "GitHub — AE_scripted_Chat Repository");
-        btnOpenRepo.onClick = function () { openURL("https://github.com/work2survive/AE_scripted_Chat"); };
-
-        tpanel.selection = 0;
-
-        // -----------------------------------------------------------------
-        // BOTTOM ACTION BAR
-        // -----------------------------------------------------------------
-        var grpBottom = win.add("group");
-        grpBottom.orientation = "column";
-        grpBottom.alignChildren = ["fill", "center"];
-        grpBottom.margins = [0, 4, 0, 0];
-
-        var btnGenerate = grpBottom.add("button", undefined, "Generate Scripted Chat");
-        btnGenerate.preferredSize.height = 38;
-
-        // =====================================================================
-        // 5A. UI EVENT BINDINGS, HEADER SYNC & TYPOGRAPHY / EMOJI ENGINE
-        // =====================================================================
-        function getCurrentConversationEntry() {
-            if (discoveredConversations.length === 0) return null;
-            var idx = dropConversation.selection ? dropConversation.selection.index : 0;
-            if (idx < 0 || idx >= discoveredConversations.length) idx = 0;
-            return discoveredConversations[idx];
+        function getDropdownIdx(dd) {
+            if (!dd || dd.selection === null || dd.selection === undefined) return 0;
+            if (typeof dd.selection === "number") return dd.selection;
+            if (dd.selection.index !== undefined) return dd.selection.index;
+            return 0;
+        }
+        function getDropdownText(dd, fallback) {
+            if (!dd || dd.selection === null || dd.selection === undefined) return fallback;
+            if (typeof dd.selection === "number" && dd.items && dd.items[dd.selection]) return dd.items[dd.selection].text;
+            if (dd.selection.text !== undefined) return dd.selection.text;
+            return fallback;
         }
 
         function collectHeaderFromUI() {
-            var entry = getCurrentConversationEntry();
-            var existingHdr = (entry && entry.data && entry.data.header) ? entry.data.header : {};
-            var platName = dropPlatform.selection ? dropPlatform.selection.text : "Android RCS";
-            var fontName = dropFont.selection ? dropFont.selection.text : "Roboto (Google / Android)";
-            var emojiFontName = dropEmojiFont.selection ? dropEmojiFont.selection.text : "Noto Color Emoji (Google)";
+            stateColors.sentFill       = hexToRgb(inpSentFill.text);
+            stateColors.sentStroke     = hexToRgb(inpSentStroke.text);
+            stateColors.sentText       = hexToRgb(inpSentText.text);
+            stateColors.receivedFill   = hexToRgb(inpRecFill.text);
+            stateColors.receivedStroke = hexToRgb(inpRecStroke.text);
+            stateColors.receivedText   = hexToRgb(inpRecText.text);
+            stateColors.reactionFill   = hexToRgb(inpReactFill.text);
+            stateColors.reactionStroke = hexToRgb(inpReactStroke.text);
+            stateColors.screenBg       = hexToRgb(inpScrBg.text);
+
+            var gIdx = getDropdownIdx(ddGeom);
+            var tIdx = getDropdownIdx(ddTailStyle);
+            var sIdx = getDropdownIdx(ddStroke);
+            var aIdx = getDropdownIdx(ddAnimStyle);
+            var fIdx = getDropdownIdx(ddFont);
+            var wIdx = getDropdownIdx(ddWrap);
+            var tfIdx = getDropdownIdx(ddTextFx);
 
             return {
-                conversationTitle: existingHdr.conversationTitle || (entry ? entry.fileName : "Scripted Conversation"),
-                platform: platName,
-                theme: radDark.value ? "dark" : "light",
-                font: fontName,
-                emojiFont: emojiFontName,
-                useTimestamps: chkUseTime.value,
-                initialTimestamp: inpInitTime.text || "14:20",
-                timeFormat: rad12h.value ? "12h" : "24h",
-                realDelayBetweenBubbles: parseFloat(inpRealDelay.text) || 1.0,
-                fakeDelayBetweenBubbles: inpFakeDelay.text || "+00:01",
-                bubbleWidth: parseInt(inpWidth.text, 10) || 360,
-                maxBubbleWidth: parseInt(inpMaxWidth.text, 10) || 410,
-                textWrap: (dropTextWrap && dropTextWrap.selection) ? dropTextWrap.selection.text : "pretty",
-                textWrapping: (dropTextWrap && dropTextWrap.selection) ? (dropTextWrap.selection.text !== "none") : true,
-                textSize: parseInt(inpTextSize.text, 10) || 22,
-                innerPadding: parseInt(inpPad.text, 10) || 18,
-                lineSpacing: parseInt(inpLead.text, 10) || 130,
-                bubbleGap: parseInt(inpMainGap.text, 10) || parseInt(inpGap.text, 10) || 18,
-                showTail: chkShowTail.value,
-                groupConsecutive: chkGroupConsecutive.value,
-                showStatus: chkShowStatus.value,
-                sentToDeliveredDelay: parseFloat(inpDelivDelay.text) || 0.6,
-                deliveredToReadDelay: parseFloat(inpReadDelay.text) || 1.2,
-                entranceAnimation: chkEntranceAnim.value,
-                growDuration: parseInt(inpGrowDur.text, 10) || 12,
-                typewriterSpeed: parseInt(inpTypewriter.text, 10) || 0,
-                screenVisible: chkScreenVisible.value,
-                screenOpacity: parseInt(inpScreenOpacity.text, 10) !== undefined && !isNaN(parseInt(inpScreenOpacity.text, 10)) ? parseInt(inpScreenOpacity.text, 10) : 100,
-                screenWidth: parseInt(inpScreenWidth.text, 10) || 540,
-                screenHeight: parseInt(inpScreenHeight.text, 10) || 940,
-                screenInnerPadding: parseInt(inpScreenPad.text, 10) || 28,
-                screenCornerRadius: parseInt(inpScreenRadius.text, 10) || 44,
-                screenBackgroundColor: rgbToHex(stateColors.screenBg),
-                useScreenAsMask: chkScreenAsMask.value,
-                clipToScreen: chkScreenAsMask.value,
+                title: inpTitle.text,
+                preset: getDropdownText(ddPreset, "Classic Comic Chat"),
+                showTimestamps: chkShowTs.value,
+                initialTimestamp: inpInitTs.text,
+                timeFormat: (getDropdownIdx(ddTimeFmt) === 1) ? "12h" : "24h",
+                realDelayBetweenBubbles: clampNum(inpRealDelay.text, 0, 60, 1.0),
+                fakeDelayBetweenBubbles: inpFakeDelay.text,
+                showReactions: chkShowReact.value,
+                reactionDelay: clampNum(inpReactDelay.text, 0, 30, 0.45),
+                seed: sanitizeSeedNumber(inpSeed.text, 48271),
+                geometry: GEOMETRY_OPTIONS[gIdx].id,
+                padX: clampNum(inpPadX.text, 0, 200, 26),
+                padY: clampNum(inpPadY.text, 0, 200, 18),
+                cornerRadius: clampNum(inpRadius.text, 0, 200, 22),
+                wobblyWaves: clampNum(inpWobWaves.text, 0, 48, 0),
+                wobblyDepth: clampNum(inpWobDepth.text, 0, 60, 0),
+                tailStyle: TAIL_STYLE_OPTIONS[tIdx].id,
+                smartGroupTails: chkSmartTail.value,
+                tailLength: clampNum(inpTailLen.text, 10, 200, 36),
+                tailCurve: clampNum(inpTailCurve.text, -100, 100, 45),
+                tailStartWidth: clampNum(inpTailWidth.text, 0.1, 4.0, 2.4),
+                font: FONTS[fIdx].name,
+                textWrap: TEXT_WRAP_OPTIONS[wIdx],
+                textSize: clampNum(inpTextSize.text, 10, 96, 20),
+                maxBubbleWidth: clampNum(inpMaxW.text, 120, 900, 320),
+                bubbleGap: clampNum(inpGap.text, 0, 200, 22),
+                strokeStyle: STROKE_STYLE_OPTIONS[sIdx].id,
+                strokeWidth: clampNum(inpStrokeW.text, 0.5, 40, 4),
+                screenVisible: chkScrVis.value,
+                useScreenAsMask: chkScrMask.value,
+                screenWidth: clampNum(inpScrW.text, 120, 3840, 460),
+                screenHeight: clampNum(inpScrH.text, 160, 3840, 820),
+                screenInnerPadding: clampNum(inpScrPad.text, 0, 200, 24),
+                screenCornerRadius: clampNum(inpScrRad.text, 0, 400, 36),
+                screenOpacity: clampNum(inpScrOp.text, 0, 100, 100),
                 autoScroll: chkAutoScroll.value,
-                clipToScreen: chkClipToScreen.value,
-                scrollSmoothnessFrames: parseInt(inpScrollSmooth.text, 10) || 12,
-                sentColors: {
-                    bubble: rgbToHex(stateColors.sentBubble),
-                    text: rgbToHex(stateColors.sentText),
-                    time: rgbToHex(stateColors.sentTime),
-                    check: rgbToHex(stateColors.sentCheck)
-                },
-                receivedColors: {
-                    bubble: rgbToHex(stateColors.receivedBubble),
-                    text: rgbToHex(stateColors.receivedText),
-                    time: rgbToHex(stateColors.receivedTime)
-                }
+                clipToScreen: chkClipOverflow.value,
+                scrollSmoothnessFrames: clampNum(inpScrollFrames.text, 1, 120, 8),
+                animStyle: ANIM_STYLE_OPTIONS[aIdx].id,
+                enableIn: chkEnableIn.value,
+                inTime: clampNum(inpInTime.text, 0.05, 10, 0.45),
+                enableOut: chkEnableOut.value,
+                outTime: clampNum(inpOutTime.text, 0.05, 10, 0.45),
+                textAnimationEffect: TEXT_EFFECT_OPTIONS[tfIdx]
             };
         }
 
-        function refreshMessagePreviewList() {
-            var entry = getCurrentConversationEntry();
-            lstMessages.removeAll();
-            if (!entry || !entry.data) {
-                txtConvMeta.text = "No conversation loaded.";
-                return;
+        function refreshConversationDropdown() {
+            scanConversationFolder();
+            ddConv.removeAll();
+            for (var i = 0; i < conversationList.length; i++) {
+                ddConv.add("item", conversationList[i].label);
             }
-            var liveHdr = collectHeaderFromUI();
-            var schedule = computeConversationSchedule(entry.data, liveHdr);
-            var totalDur = 0;
-            for (var i = 0; i < schedule.length; i++) {
-                var item = schedule[i];
-                var dirTag = item.direction === "sent" ? "[SENT]" : "[RECV]";
-                var timeTag = liveHdr.useTimestamps ? (" " + item.formattedTimestamp) : "";
-                var delayTag = " (@" + item.startTime.toFixed(1) + "s";
-                if (i > 0 || item.hasCustomRealDelay) {
-                    delayTag += " / +" + item.realDelayUsed + "s" + (item.hasCustomRealDelay ? "*" : "");
-                }
-                delayTag += ")";
-                var snippet = item.text.replace(/\r\n|\r|\n/g, " ");
-                if (snippet.length > 34) snippet = snippet.substring(0, 34) + "...";
-                var rowStr = (i + 1) + ". " + dirTag + timeTag + delayTag + "  " + snippet;
-                lstMessages.add("item", rowStr);
-                totalDur = Math.max(totalDur, item.startTime + calculateReadDuration(item.text));
+            if (conversationList.length > 0) {
+                ddConv.selection = 0;
+                loadHeaderToUI(conversationList[0].data);
             }
-            var title = liveHdr.conversationTitle || entry.fileName;
-            txtConvMeta.text = title + "  |  " + schedule.length + " bubbles  |  ~" + Math.ceil(totalDur + 1.5) + "s total";
         }
+        refreshConversationDropdown();
 
-        function applyPlatformThemeColors(platName, isDark, keepExplicitScreenBg, explicitHeader) {
-            var p = PLATFORMS[platName] || PLATFORMS["Android RCS"] || PLATFORMS[platformKeys[0]];
-            if (!p) return;
-            var modeObj = isDark ? (p.dark || p.light) : (p.light || p.dark);
-            if (!modeObj) return;
-
-            var sCol = modeObj.sent || {};
-            var rCol = modeObj.received || {};
-
-            if (explicitHeader && explicitHeader.sentColors) {
-                if (explicitHeader.sentColors.bubble) sCol.bubble = explicitHeader.sentColors.bubble;
-                if (explicitHeader.sentColors.text) sCol.text = explicitHeader.sentColors.text;
-                if (explicitHeader.sentColors.time) sCol.time = explicitHeader.sentColors.time;
-                if (explicitHeader.sentColors.check) sCol.check = explicitHeader.sentColors.check;
-            }
-            if (explicitHeader && explicitHeader.receivedColors) {
-                if (explicitHeader.receivedColors.bubble) rCol.bubble = explicitHeader.receivedColors.bubble;
-                if (explicitHeader.receivedColors.text) rCol.text = explicitHeader.receivedColors.text;
-                if (explicitHeader.receivedColors.time) rCol.time = explicitHeader.receivedColors.time;
-            }
-
-            stateColors.sentBubble     = hexToRgb(sCol.bubble || "#D3E3FD");
-            stateColors.sentText       = hexToRgb(sCol.text   || "#041E49");
-            stateColors.sentTime       = hexToRgb(sCol.time   || "#444746");
-            stateColors.sentCheck      = hexToRgb(sCol.check  || "#0B57D0");
-            stateColors.receivedBubble = hexToRgb(rCol.bubble || "#F1F3F4");
-            stateColors.receivedText   = hexToRgb(rCol.text   || "#1F1F1F");
-            stateColors.receivedTime   = hexToRgb(rCol.time   || "#5E5E5E");
-
-            if (!keepExplicitScreenBg) {
-                var bgHex = modeObj.screenBg || (isDark ? "#121212" : "#F8F9FA");
-                stateColors.screenBg = hexToRgb(bgHex);
-            }
-
-            setBtnColorSwatch(btnSentBubbleCol, stateColors.sentBubble);
-            setBtnColorSwatch(btnSentTextCol, stateColors.sentText);
-            setBtnColorSwatch(btnRecvBubbleCol, stateColors.receivedBubble);
-            setBtnColorSwatch(btnRecvTextCol, stateColors.receivedText);
-            setBtnColorSwatch(btnScreenBgCol, stateColors.screenBg);
-        }
-
-        function setSliderAndInput(sld, inp, val, isFloat) {
-            if (val === undefined || val === null || isNaN(val)) return;
-            var v = isFloat ? (Math.round(parseFloat(val) * 10) / 10) : Math.round(parseFloat(val));
-            if (v < sld.minvalue) v = sld.minvalue;
-            if (v > sld.maxvalue) v = sld.maxvalue;
-            sld.value = v;
-            inp.text = String(v);
-        }
-
-        function applyHeaderToUI(hdr) {
-            if (!hdr) return;
-
-            // Platform
-            var platName = hdr.platform || "Android RCS";
-            for (var pi = 0; pi < platformKeys.length; pi++) {
-                if (platformKeys[pi] === platName) {
-                    dropPlatform.selection = pi;
-                    break;
-                }
-            }
-            var pObj = PLATFORMS[platName] || PLATFORMS[platformKeys[0]];
-
-            // Theme
-            var isDark = String(hdr.theme || "light").toLowerCase() === "dark";
-            radDark.value = isDark;
-            radLight.value = !isDark;
-
-            // Font & Emoji Font
-            var targetFont = hdr.font || (pObj && pObj.font) || "Roboto (Google / Android)";
-            for (var fi = 0; fi < FONT_NAMES.length; fi++) {
-                if (FONT_NAMES[fi] === targetFont || FONT_NAMES[fi].indexOf(targetFont) === 0) {
-                    dropFont.selection = fi;
-                    break;
-                }
-            }
-            var targetEmoji = hdr.emojiFont || (pObj && pObj.emojiFont) || "Noto Color Emoji (Google)";
-            for (var ei = 0; ei < EMOJI_FONT_NAMES.length; ei++) {
-                if (EMOJI_FONT_NAMES[ei] === targetEmoji || EMOJI_FONT_NAMES[ei].indexOf(targetEmoji) === 0) {
-                    dropEmojiFont.selection = ei;
-                    break;
-                }
-            }
-
-            // Tails & Status
-            chkShowTail.value = hdr.showTail !== false;
-            chkGroupConsecutive.value = hdr.groupConsecutive !== false;
-            chkShowStatus.value = hdr.showStatus !== false;
-
-            // Timestamps & Delays
-            chkUseTime.value = hdr.useTimestamps !== false;
-            inpInitTime.text = hdr.initialTimestamp !== undefined ? String(hdr.initialTimestamp) : "14:20";
-            var is12h = String(hdr.timeFormat || "24h").toLowerCase() === "12h";
-            rad12h.value = is12h;
-            rad24h.value = !is12h;
-            inpFakeDelay.text = hdr.fakeDelayBetweenBubbles !== undefined ? String(hdr.fakeDelayBetweenBubbles) : "+00:01";
-            setSliderAndInput(sldRealDelay, inpRealDelay, hdr.realDelayBetweenBubbles !== undefined ? hdr.realDelayBetweenBubbles : 1.0, true);
-
-            // Dimensions & Typography
-            var targetWrap = (hdr.textWrap || (hdr.textWrapping === false ? "none" : "pretty")).toLowerCase();
-            for (var twi = 0; twi < TEXT_WRAP_MODES.length; twi++) {
-                if (TEXT_WRAP_MODES[twi] === targetWrap) {
-                    dropTextWrap.selection = twi;
-                    break;
-                }
-            }
-            setSliderAndInput(sldWidth, inpWidth, hdr.bubbleWidth !== undefined ? hdr.bubbleWidth : 360, false);
-            setSliderAndInput(sldMaxWidth, inpMaxWidth, hdr.maxBubbleWidth !== undefined ? hdr.maxBubbleWidth : 410, false);
-            setSliderAndInput(sldTextSize, inpTextSize, hdr.textSize !== undefined ? hdr.textSize : 22, false);
-            setSliderAndInput(sldPad, inpPad, hdr.innerPadding !== undefined ? hdr.innerPadding : 18, false);
-            setSliderAndInput(sldLead, inpLead, hdr.lineSpacing !== undefined ? hdr.lineSpacing : 130, false);
-            var gapVal = hdr.bubbleGap !== undefined ? hdr.bubbleGap : (pObj && pObj.bubbleGap !== undefined ? pObj.bubbleGap : 18);
-            setSliderAndInput(sldGap, inpGap, gapVal, false);
-            if (typeof sldMainGap !== "undefined" && typeof inpMainGap !== "undefined") {
-                setSliderAndInput(sldMainGap, inpMainGap, gapVal, false);
-            }
-
-            // Status timings
-            setSliderAndInput(sldDelivDelay, inpDelivDelay, hdr.sentToDeliveredDelay !== undefined ? hdr.sentToDeliveredDelay : 0.6, true);
-            setSliderAndInput(sldReadDelay, inpReadDelay, hdr.deliveredToReadDelay !== undefined ? hdr.deliveredToReadDelay : 1.2, true);
-
-            // Entrance Animation
-            chkEntranceAnim.value = hdr.entranceAnimation !== false;
-            setSliderAndInput(sldGrowDur, inpGrowDur, hdr.growDuration !== undefined ? hdr.growDuration : 12, false);
-            setSliderAndInput(sldTypewriter, inpTypewriter, hdr.typewriterSpeed !== undefined ? hdr.typewriterSpeed : 0, false);
-
-            // Screen Tab Settings
-            chkScreenVisible.value = hdr.screenVisible !== false;
-            setSliderAndInput(sldScreenOpacity, inpScreenOpacity, hdr.screenOpacity !== undefined ? hdr.screenOpacity : 100, false);
-            setSliderAndInput(sldScreenWidth, inpScreenWidth, hdr.screenWidth !== undefined ? hdr.screenWidth : 540, false);
-            setSliderAndInput(sldScreenHeight, inpScreenHeight, hdr.screenHeight !== undefined ? hdr.screenHeight : 940, false);
-            setSliderAndInput(sldScreenPad, inpScreenPad, hdr.screenInnerPadding !== undefined ? hdr.screenInnerPadding : 28, false);
-            setSliderAndInput(sldScreenRadius, inpScreenRadius, hdr.screenCornerRadius !== undefined ? hdr.screenCornerRadius : 44, false);
-            chkAutoScroll.value = hdr.autoScroll !== false;
-            var maskActive = (hdr.useScreenAsMask !== undefined) ? (hdr.useScreenAsMask !== false) : ((hdr.clipToScreen !== undefined) ? (hdr.clipToScreen !== false) : true);
-            chkScreenAsMask.value = maskActive;
-            chkClipToScreen.value = maskActive;
-            setSliderAndInput(sldScrollSmooth, inpScrollSmooth, hdr.scrollSmoothnessFrames !== undefined ? hdr.scrollSmoothnessFrames : 12, false);
-
-            // Colors
-            var hasExplicitScreenBg = !!hdr.screenBackgroundColor;
-            if (hasExplicitScreenBg) {
-                stateColors.screenBg = hexToRgb(hdr.screenBackgroundColor);
-            }
-            applyPlatformThemeColors(platName, isDark, hasExplicitScreenBg, hdr);
-        }
-
-        function selectConversationByIndex(idx) {
-            if (idx < 0 || idx >= discoveredConversations.length) return;
-            currentConversationIndex = idx;
-            var entry = discoveredConversations[idx];
-            if (entry && entry.data && entry.data.header) {
-                applyHeaderToUI(entry.data.header);
-            }
-            refreshMessagePreviewList();
-        }
-
-        // Bind Sliders & Inputs
-        bindSliderEdit(sldRealDelay, inpRealDelay, true, function () { refreshMessagePreviewList(); });
-        bindSliderEdit(sldWidth, inpWidth, false);
-        bindSliderEdit(sldMaxWidth, inpMaxWidth, false);
-        bindSliderEdit(sldTextSize, inpTextSize, false);
-        bindSliderEdit(sldPad, inpPad, false);
-        bindSliderEdit(sldLead, inpLead, false);
-        bindSliderEdit(sldGap, inpGap, false, function (val) {
-            setSliderAndInput(sldMainGap, inpMainGap, val, false);
-        });
-        bindSliderEdit(sldMainGap, inpMainGap, false, function (val) {
-            setSliderAndInput(sldGap, inpGap, val, false);
-        });
-        bindSliderEdit(sldDelivDelay, inpDelivDelay, true);
-        bindSliderEdit(sldReadDelay, inpReadDelay, true);
-        bindSliderEdit(sldScreenOpacity, inpScreenOpacity, false);
-        bindSliderEdit(sldScreenWidth, inpScreenWidth, false);
-        bindSliderEdit(sldScreenHeight, inpScreenHeight, false);
-        bindSliderEdit(sldScreenPad, inpScreenPad, false);
-        bindSliderEdit(sldScreenRadius, inpScreenRadius, false);
-        bindSliderEdit(sldScrollSmooth, inpScrollSmooth, false);
-        bindSliderEdit(sldGrowDur, inpGrowDur, false);
-        bindSliderEdit(sldTypewriter, inpTypewriter, false);
-        bindSliderEdit(sldSpeed, inpSpeed, false);
-        bindSliderEdit(sldIntensity, inpIntensity, false);
-
-        // Bind Timing & Platform Controls to Live Preview
-        chkUseTime.onClick = function () { refreshMessagePreviewList(); };
-        rad24h.onClick = function () { refreshMessagePreviewList(); };
-        rad12h.onClick = function () { refreshMessagePreviewList(); };
-        inpInitTime.onChange = function () { refreshMessagePreviewList(); };
-        inpFakeDelay.onChange = function () { refreshMessagePreviewList(); };
-
-        dropConversation.onChange = function () {
-            if (!this.selection) return;
-            selectConversationByIndex(this.selection.index);
+        // Event Bindings
+        ddConv.onChange = function () {
+            var idx = getDropdownIdx(ddConv);
+            var entry = conversationList[idx];
+            if (entry && entry.data) loadHeaderToUI(entry.data);
         };
-
-        dropPlatform.onChange = function () {
-            if (!this.selection) return;
-            var platName = this.selection.text;
-            var p = PLATFORMS[platName];
-            if (p) {
-                if (p.fontIndex !== undefined && p.fontIndex < FONT_NAMES.length) {
-                    dropFont.selection = p.fontIndex;
-                }
-                if (p.emojiFont) {
-                    for (var ei = 0; ei < EMOJI_FONT_NAMES.length; ei++) {
-                        if (EMOJI_FONT_NAMES[ei] === p.emojiFont) {
-                            dropEmojiFont.selection = ei;
-                            break;
-                        }
-                    }
-                }
-                chkShowTail.value = (p.tailType !== "none");
-                if (p.bubbleGap !== undefined) {
-                    setSliderAndInput(sldGap, inpGap, p.bubbleGap, false);
-                    if (typeof sldMainGap !== "undefined" && typeof inpMainGap !== "undefined") {
-                        setSliderAndInput(sldMainGap, inpMainGap, p.bubbleGap, false);
-                    }
-                }
-                applyPlatformThemeColors(platName, radDark.value, false, null);
-            }
+        ddPreset.onChange = function () {
+            var pTxt = getDropdownText(ddPreset, "");
+            if (pTxt) applyPresetToUI(pTxt);
         };
-
-        radLight.onClick = function () {
-            var platName = dropPlatform.selection ? dropPlatform.selection.text : "Android RCS";
-            applyPlatformThemeColors(platName, false, false, null);
-        };
-        radDark.onClick = function () {
-            var platName = dropPlatform.selection ? dropPlatform.selection.text : "Android RCS";
-            applyPlatformThemeColors(platName, true, false, null);
-        };
-
-        dropTextWrap.onChange = function () {
-            var entry = getCurrentConversationEntry();
-            if (entry && entry.data && entry.data.header) {
-                var wMode = dropTextWrap.selection ? dropTextWrap.selection.text : "pretty";
-                entry.data.header.textWrap = wMode;
-                entry.data.header.textWrapping = (wMode !== "none");
-                if (entry.data.header.typography) {
-                    entry.data.header.typography.textWrap = wMode;
-                }
-            }
-            refreshMessagePreviewList();
-        };
-
-        // Color Picker Button Handlers
-        btnSentBubbleCol.onClick = function () {
-            var c = pickColor(stateColors.sentBubble);
-            if (c) { stateColors.sentBubble = c; setBtnColorSwatch(this, c); }
-        };
-        btnSentTextCol.onClick = function () {
-            var c = pickColor(stateColors.sentText);
-            if (c) { stateColors.sentText = c; setBtnColorSwatch(this, c); }
-        };
-        btnRecvBubbleCol.onClick = function () {
-            var c = pickColor(stateColors.receivedBubble);
-            if (c) { stateColors.receivedBubble = c; setBtnColorSwatch(this, c); }
-        };
-        btnRecvTextCol.onClick = function () {
-            var c = pickColor(stateColors.receivedText);
-            if (c) { stateColors.receivedText = c; setBtnColorSwatch(this, c); }
-        };
-        btnScreenBgCol.onClick = function () {
-            var c = pickColor(stateColors.screenBg);
-            if (c) { stateColors.screenBg = c; setBtnColorSwatch(this, c); }
-        };
-
-        // Top Bar Buttons
-        btnReloadConv.onClick = function () {
-            loadPresetsFromFile();
-            scanConversations();
-            dropConversation.removeAll();
-            for (var i = 0; i < discoveredConversations.length; i++) {
-                dropConversation.add("item", discoveredConversations[i].label);
-            }
-            if (discoveredConversations.length > 0) {
-                var selIdx = Math.min(currentConversationIndex, discoveredConversations.length - 1);
-                dropConversation.selection = selIdx;
-                selectConversationByIndex(selIdx);
-            }
-        };
-
-        btnOpenConvFolder.onClick = function () {
+        btnRescan.onClick = refreshConversationDropdown;
+        btnOpenFolder.onClick = function () {
             try {
-                ensureConversationFiles();
-                var folder = getConversationFolder();
-                if (folder && folder.exists) {
-                    folder.execute();
-                } else {
-                    alert("Conversation folder path:\n" + folder.fsName);
-                }
-            } catch (e) {
-                alert("Could not open conversation folder: " + e.toString());
-            }
-        };
-
-        btnOpenPresets.onClick = function () {
-            try {
-                ensurePresetsFile();
-                var folder = getPresetsFolder();
-                if (folder && folder.exists) {
-                    folder.execute();
-                } else {
-                    alert("Presets folder path:\n" + folder.fsName);
-                }
-            } catch (e) {
-                alert("Could not open presets folder: " + e.toString());
-            }
-        };
-
-        btnImportJSONToAE.onClick = function () {
-            var entry = getCurrentConversationEntry();
-            if (!entry) {
-                alert("Please select a conversation first.");
-                return;
-            }
-            var imported = importConversationIntoAEProject(entry);
-            if (imported) {
-                alert("Imported '" + entry.fileName + "' into the After Effects Project panel!");
-            } else {
-                // Also allow browsing for an external .json file to copy/load
-                try {
-                    var picked = File.openDialog("Select a Conversation .JSON file", "*.json");
-                    if (picked && picked.exists) {
-                        var parsed = loadConversationFromFile(picked);
-                        if (parsed) {
-                            var pName = decodeURI(picked.name);
-                            var pTitle = (parsed.header && parsed.header.conversationTitle) ? parsed.header.conversationTitle : pName;
-                            discoveredConversations.push({
-                                fileName: pName,
-                                label: pName,
-                                filePath: picked.fsName,
-                                source: "folder",
-                                data: parsed
-                            });
-                            dropConversation.add("item", pName);
-                            dropConversation.selection = discoveredConversations.length - 1;
-                            selectConversationByIndex(discoveredConversations.length - 1);
-                            importConversationIntoAEProject(discoveredConversations[discoveredConversations.length - 1]);
-                        }
-                    }
-                } catch (e) {}
-            }
-        };
-
-        btnSaveHeaderToJSON.onClick = function () {
-            var entry = getCurrentConversationEntry();
-            if (!entry) return;
-            var newHdr = collectHeaderFromUI();
-            var ok = saveConversationToFile(entry, newHdr);
-            refreshMessagePreviewList();
-            if (ok) {
-                alert("Saved current UI header settings to:\n" + entry.fileName);
-            } else {
-                alert("Updated header in memory for:\n" + entry.fileName);
-            }
-        };
-
-        // Initialize UI from first discovered conversation
-        if (discoveredConversations.length > 0) {
-            selectConversationByIndex(0);
-        }
-
-        // =====================================================================
-        // 5B. TYPOGRAPHY & EMOJI DETECTION ENGINE (Based on AE_message_bubble)
-        // =====================================================================
-        function isEmojiCodePoint(cp) {
-            return (
-                (cp >= 0x1F300 && cp <= 0x1FAFF) ||
-                (cp >= 0x2600 && cp <= 0x27BF) ||
-                (cp >= 0x2300 && cp <= 0x23FF) ||
-                (cp >= 0x2B50 && cp <= 0x2B55) ||
-                (cp >= 0xFE00 && cp <= 0xFE0F) ||
-                cp === 0x200D ||
-                cp === 0x20E3 ||
-                (cp >= 0x1F1E6 && cp <= 0x1F1FF)
-            );
-        }
-
-        function splitEmojiAndTextRanges(str) {
-            var ranges = [];
-            if (!str || str.length === 0) return ranges;
-            var i = 0;
-            var curStart = 0;
-            var curIsEmoji = false;
-
-            while (i < str.length) {
-                var c1 = str.charCodeAt(i);
-                var cp = c1;
-                var step = 1;
-                if (c1 >= 0xD800 && c1 <= 0xDBFF && (i + 1) < str.length) {
-                    var c2 = str.charCodeAt(i + 1);
-                    if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
-                        cp = ((c1 - 0xD800) << 10) + (c2 - 0xDC00) + 0x10000;
-                        step = 2;
-                    }
-                }
-                var emojiFlag = isEmojiCodePoint(cp);
-                if (i === 0) {
-                    curIsEmoji = emojiFlag;
-                } else if (emojiFlag !== curIsEmoji) {
-                    ranges.push({ start: curStart, end: i, isEmoji: curIsEmoji });
-                    curStart = i;
-                    curIsEmoji = emojiFlag;
-                }
-                i += step;
-            }
-            ranges.push({ start: curStart, end: str.length, isEmoji: curIsEmoji });
-            return ranges;
-        }
-
-        function measureTypographyLine(str, fontSize) {
-            if (!str) return 0;
-            var w = 0;
-            var i = 0;
-            while (i < str.length) {
-                var c1 = str.charCodeAt(i);
-                if (c1 >= 0xD800 && c1 <= 0xDBFF && (i + 1) < str.length) {
-                    w += fontSize * 1.15;
-                    i += 2;
-                    continue;
-                }
-                var ch = str.charAt(i);
-                if ("ilI1|.,:;!'` ".indexOf(ch) !== -1) {
-                    w += fontSize * 0.28;
-                } else if ("mwMW@%".indexOf(ch) !== -1) {
-                    w += fontSize * 0.82;
-                } else if (ch >= "A" && ch <= "Z") {
-                    w += fontSize * 0.64;
-                } else {
-                    w += fontSize * 0.52;
-                }
-                i++;
-            }
-            return w;
-        }
-
-        function wrapGreedy(words, maxW, fontSize) {
-            var lines = [];
-            var cur = "";
-            for (var w = 0; w < words.length; w++) {
-                var word = words[w];
-                var cand = cur.length === 0 ? word : (cur + " " + word);
-                if (measureTypographyLine(cand, fontSize) > maxW && cur.length > 0) {
-                    lines.push(cur);
-                    cur = word;
-                } else {
-                    cur = cand;
-                }
-            }
-            if (cur.length > 0) lines.push(cur);
-            return lines;
-        }
-
-        function wrapPretty(words, maxW, fontSize) {
-            var lines = wrapGreedy(words, maxW, fontSize);
-            if (lines.length > 1) {
-                var lastWords = lines[lines.length - 1].split(" ");
-                var prevWords = lines[lines.length - 2].split(" ");
-                if (lastWords.length === 1 && prevWords.length > 1) {
-                    var stolenWord = prevWords.pop();
-                    var newPrev = prevWords.join(" ");
-                    var newLast = stolenWord + " " + lines[lines.length - 1];
-                    if (measureTypographyLine(newLast, fontSize) <= maxW) {
-                        lines[lines.length - 2] = newPrev;
-                        lines[lines.length - 1] = newLast;
-                    }
-                }
-            }
-            return lines;
-        }
-
-        function wrapBalance(words, maxW, fontSize) {
-            var greedy = wrapGreedy(words, maxW, fontSize);
-            if (greedy.length <= 1 || words.length <= 2) {
-                return greedy;
-            }
-            if (greedy.length === 2) {
-                var bestSplit = null;
-                var bestDiff = 999999;
-                for (var k = 1; k < words.length; k++) {
-                    var l1 = words.slice(0, k).join(" ");
-                    var l2 = words.slice(k).join(" ");
-                    var w1 = measureTypographyLine(l1, fontSize);
-                    var w2 = measureTypographyLine(l2, fontSize);
-                    if (w1 <= maxW && w2 <= maxW) {
-                        var diff = Math.abs(w1 - w2);
-                        if (diff < bestDiff) {
-                            bestDiff = diff;
-                            bestSplit = [l1, l2];
-                        }
-                    }
-                }
-                if (bestSplit) return bestSplit;
-            }
-            var minWordW = 0;
-            for (var i = 0; i < words.length; i++) {
-                var ww = measureTypographyLine(words[i], fontSize);
-                if (ww > minWordW) minWordW = ww;
-            }
-            var low = minWordW;
-            var high = maxW;
-            var bestCandidate = greedy;
-            while (low <= high) {
-                var mid = Math.floor((low + high) / 2);
-                var candLines = wrapGreedy(words, mid, fontSize);
-                if (candLines.length <= greedy.length) {
-                    bestCandidate = candLines;
-                    high = mid - 1;
-                } else {
-                    low = mid + 1;
-                }
-            }
-            return bestCandidate;
-        }
-
-        function wrapTextToLines(rawText, maxTextWidth, fontSize, wrapMode) {
-            var text = String(rawText || "");
-            var paragraphs = text.split(/\r\n|\r|\n/);
-            if (wrapMode === false || wrapMode === "none" || wrapMode === "off") {
-                return paragraphs;
-            }
-            var mode = (typeof wrapMode === "string") ? wrapMode.toLowerCase() : "pretty";
-            if (mode !== "balance" && mode !== "pretty" && mode !== "auto") {
-                mode = "pretty";
-            }
-
-            var wrappedLines = [];
-            for (var p = 0; p < paragraphs.length; p++) {
-                var words = paragraphs[p].split(" ");
-                if (words.length <= 1) {
-                    wrappedLines.push(paragraphs[p]);
-                    continue;
-                }
-
-                if (mode === "auto") {
-                    var aLines = wrapGreedy(words, maxTextWidth, fontSize);
-                    for (var al = 0; al < aLines.length; al++) wrappedLines.push(aLines[al]);
-                } else if (mode === "balance") {
-                    var bLines = wrapBalance(words, maxTextWidth, fontSize);
-                    for (var bl = 0; bl < bLines.length; bl++) wrappedLines.push(bLines[bl]);
-                } else {
-                    var pLines = wrapPretty(words, maxTextWidth, fontSize);
-                    for (var pl = 0; pl < pLines.length; pl++) wrappedLines.push(pLines[pl]);
-                }
-            }
-            return wrappedLines;
-        }
-
-        function computeBubbleLayout(rawText, hdr, showTail, showStatus, isSent, textWrapOverride) {
-            var fontSize = hdr.textSize || 22;
-            var pad = hdr.innerPadding || 18;
-            var leadPct = hdr.lineSpacing || 130;
-            var screenInnerW = Math.max(200, (hdr.screenWidth || 540) - 2 * (hdr.screenInnerPadding || 28));
-            var maxBubbleW = Math.min(hdr.maxBubbleWidth || 410, Math.round(screenInnerW * 0.86));
-            var availTextW = Math.max(80, maxBubbleW - pad * 2);
-
-            var wrapMode = (textWrapOverride !== undefined && textWrapOverride !== null && textWrapOverride !== "")
-                ? textWrapOverride
-                : (hdr.textWrap || (hdr.textWrapping !== false ? "pretty" : "none"));
-
-            var lines = wrapTextToLines(rawText, availTextW, fontSize, wrapMode);
-            var maxLineW = 0;
-            for (var i = 0; i < lines.length; i++) {
-                var lw = measureTypographyLine(lines[i], fontSize);
-                if (lw > maxLineW) maxLineW = lw;
-            }
-
-            var lineHeightPx = Math.max(fontSize * (leadPct / 100), fontSize * 1.35);
-            var textBlockH = lines.length * lineHeightPx;
-            var hasFooter = hdr.useTimestamps || (showStatus && isSent);
-            var extraH = hasFooter ? Math.max(Math.round(fontSize * 0.90), 18) : 0;
-            var minW = hasFooter ? Math.round(fontSize * 4.5) : Math.round(fontSize * 2.2);
-
-            var bubbleW = Math.min(maxBubbleW, Math.max(Math.ceil(maxLineW + pad * 2), minW));
-            var bubbleH = Math.max(Math.ceil(textBlockH + pad * 2 + extraH), Math.round(fontSize + pad * 1.6));
-
-            return {
-                wrappedText: lines.join("\n"),
-                linesCount: lines.length,
-                textWidth: Math.ceil(maxLineW),
-                textHeight: Math.ceil(textBlockH),
-                bubbleWidth: bubbleW,
-                bubbleHeight: bubbleH,
-                effectiveMaxBubbleWidth: maxBubbleW,
-                chatTrackWidth: screenInnerW
-            };
-        }
-
-        function formatTextLayer(textLayer, textStr, fontSize, fillColor, justification, leading, customCandidates, customFamilyCss, emojiCandidates, emojiFamilyCss) {
-            var prop = textLayer.property("Source Text");
-            var doc = prop.value;
-            doc.text = textStr;
-            doc.fontSize = fontSize;
-            doc.fillColor = fillColor;
-            doc.applyFill = true;
-            doc.applyStroke = false;
-            doc.justification = justification;
-            if (leading !== undefined && leading !== null) {
-                doc.autoLeading = false;
-                doc.leading = leading;
-            }
-
-            var candidates = customCandidates || ["Roboto-Regular", "Roboto", "SegoeUI", "ArialMT", "Arial"];
-            for (var i = 0; i < candidates.length; i++) {
-                try {
-                    doc.font = candidates[i];
-                    break;
-                } catch (e) {}
-            }
-            if (customFamilyCss) {
-                try { doc.fontFamily = customFamilyCss; } catch (e) {}
-            }
-            if (emojiFamilyCss) {
-                try { doc.emojiFontFamily = emojiFamilyCss; } catch (e) {}
-            }
-
-            // Apply per-character emoji font ranges in After Effects CC 2024+ if characterRange is available
-            try {
-                if (typeof doc.characterRange === "function" && emojiCandidates && emojiCandidates.length > 0) {
-                    var ranges = splitEmojiAndTextRanges(textStr);
-                    for (var r = 0; r < ranges.length; r++) {
-                        if (ranges[r].isEmoji && ranges[r].end > ranges[r].start) {
-                            var charRng = doc.characterRange(ranges[r].start, ranges[r].end);
-                            for (var ec = 0; ec < emojiCandidates.length; ec++) {
-                                try {
-                                    charRng.font = emojiCandidates[ec];
-                                    break;
-                                } catch (e2) {}
-                            }
-                        }
-                    }
-                }
-            } catch (eRange) {}
-
-            prop.setValue(doc);
-
-            try {
-                textLayer.fontSize = fontSize;
-                textLayer.fontColor = fillColor;
-                textLayer.justification = (justification === ParagraphJustification.RIGHT_JUSTIFY || justification === 1 || justification === "right")
-                    ? "right"
-                    : ((justification === ParagraphJustification.CENTER_JUSTIFY || justification === 2 || justification === "center") ? "center" : "left");
-                if (leading !== undefined && leading !== null) {
-                    textLayer.leading = leading;
-                }
-                if (customFamilyCss) {
-                    textLayer.fontFamily = customFamilyCss;
-                }
-                if (emojiFamilyCss) {
-                    textLayer.emojiFontFamily = emojiFamilyCss;
-                }
-            } catch (eAssign) {}
-        }
-
-        // =====================================================================
-        // 5C. CORE AFTER EFFECTS GENERATOR (Screen + Auto-Scroll + Precomp Bubbles)
-        // =====================================================================
-        function createSingleBubbleLayersAndPrecomp(comp, msgItem, hdr, platObj, fontObj, emojiFontObj, bubbleCenterY, scrollCtrlLayer) {
-            var isSent = (msgItem.direction === "sent");
-            var layout = computeBubbleLayout(msgItem.text, hdr, msgItem.showTail, msgItem.showStatus, isSent, msgItem.textWrap);
-
-            var bubbleCol = isSent ? stateColors.sentBubble : stateColors.receivedBubble;
-            var textCol   = isSent ? stateColors.sentText   : stateColors.receivedText;
-            var timeCol   = isSent ? stateColors.sentTime   : stateColors.receivedTime;
-            var checkCol  = stateColors.sentCheck;
-
-            var tailStyleNum = 1;
-            if (platObj && platObj.tailType === "classic") tailStyleNum = 2;
-            else if (platObj && platObj.tailType === "none") tailStyleNum = 3;
-            var statusStyleNum = (platObj && platObj.statusStyle === "rcs") ? 2 : 1;
-
-            var radiusVal = (platObj && platObj.radius !== undefined) ? platObj.radius : 18;
-            var padVal = hdr.innerPadding || 18;
-            var textSizeVal = hdr.textSize || 22;
-            var leadPctVal = hdr.lineSpacing || 130;
-            var leadPxVal = Math.round(textSizeVal * (leadPctVal / 100));
-
-            // Per-message or global text animation
-            var doNod = chkNod.value || !!(msgItem.textAnimation && msgItem.textAnimation.nod);
-            var doShake = chkShake.value || !!(msgItem.textAnimation && msgItem.textAnimation.shake);
-            var doBlink = chkBlink.value || !!(msgItem.textAnimation && msgItem.textAnimation.blink);
-            var decayVal = chkDecay.value ? 2.2 : 0;
-            var speedVal = parseFloat(inpSpeed.text) || 3;
-            var intensityVal = parseFloat(inpIntensity.text) || 16;
-
-            // 1. Bubble_Controller (Null Layer)
-            var ctrlLayer = comp.layers.addNull();
-            ctrlLayer.name = "Bubble_Controller";
-            ctrlLayer.label = isSent ? 9 : 11;
-            var fx = ctrlLayer.property("ADBE Effect Parade");
-
-            addControl(fx, "ADBE Slider Control",   "Start Time (s)",                   msgItem.startTime);
-            addControl(fx, "ADBE Slider Control",   "Chat Track Width",                 layout.chatTrackWidth);
-            addControl(fx, "ADBE Slider Control",   "Bubble Width",                     hdr.bubbleWidth || 360);
-            addControl(fx, "ADBE Slider Control",   "Max Bubble Width",                 layout.effectiveMaxBubbleWidth);
-            addControl(fx, "ADBE Checkbox Control", "Auto Wrap Text",                   hdr.textWrapping !== false ? 1 : 0);
-            addControl(fx, "ADBE Slider Control",   "Text Size",                        textSizeVal);
-            addControl(fx, "ADBE Slider Control",   "Inner Padding",                    padVal);
-            addControl(fx, "ADBE Slider Control",   "Corner Radius",                    radiusVal);
-            addControl(fx, "ADBE Slider Control",   "Line Spacing %",                   leadPctVal);
-            addControl(fx, "ADBE Checkbox Control", "Show Tail",                        msgItem.showTail ? 1 : 0);
-            addControl(fx, "ADBE Checkbox Control", "Is Sent (Right)",                  isSent ? 1 : 0);
-            addControl(fx, "ADBE Slider Control",   "Tail Style (1=iOS,2=WA,3=None)",   tailStyleNum);
-            addControl(fx, "ADBE Color Control",    "Bubble Color",                     bubbleCol);
-            addControl(fx, "ADBE Color Control",    "Text Color",                       textCol);
-            addControl(fx, "ADBE Color Control",    "Timecode Color",                   timeCol);
-            addControl(fx, "ADBE Color Control",    "Status Base Color",                timeCol);
-            addControl(fx, "ADBE Color Control",    "Status Read Color",                checkCol);
-            addControl(fx, "ADBE Checkbox Control", "Show Timecode",                    hdr.useTimestamps !== false ? 1 : 0);
-            addControl(fx, "ADBE Checkbox Control", "Show Status",                      msgItem.showStatus ? 1 : 0);
-            addControl(fx, "ADBE Slider Control",   "Status Style (1=Std,2=RCS)",       statusStyleNum);
-            addControl(fx, "ADBE Slider Control",   "Sent -> Delivered (s)",            hdr.sentToDeliveredDelay || 0.6);
-            addControl(fx, "ADBE Slider Control",   "Delivered -> Read (s)",            hdr.deliveredToReadDelay || 1.2);
-            addControl(fx, "ADBE Checkbox Control", "Entrance Animation",               hdr.entranceAnimation !== false ? 1 : 0);
-            addControl(fx, "ADBE Slider Control",   "Grow Duration (frames)",           hdr.growDuration || 12);
-            addControl(fx, "ADBE Slider Control",   "Typewriter Speed",                 hdr.typewriterSpeed || 0);
-            addControl(fx, "ADBE Checkbox Control", "Anim: Nod",                        doNod ? 1 : 0);
-            addControl(fx, "ADBE Checkbox Control", "Anim: Shake",                      doShake ? 1 : 0);
-            addControl(fx, "ADBE Checkbox Control", "Anim: Blink",                      doBlink ? 1 : 0);
-            addControl(fx, "ADBE Slider Control",   "Anim Decay (0=Loop)",              decayVal);
-            addControl(fx, "ADBE Slider Control",   "Anim Speed",                       speedVal);
-            addControl(fx, "ADBE Slider Control",   "Anim Intensity",                   intensityVal);
-
-            // 2. Bubble_Shape (Parametric Vector Shape Layer)
-            var shapeLayer = comp.layers.addShape();
-            shapeLayer.name = "Bubble_Shape";
-            shapeLayer.parent = ctrlLayer;
-
-            var contents = shapeLayer.property("ADBE Root Vectors Group");
-            var bubbleGrp = contents.addProperty("ADBE Vector Group");
-            bubbleGrp.name = "Bubble_Geometry";
-            var grpVectors = bubbleGrp.property("ADBE Vectors Group");
-
-            var pathProp = grpVectors.addProperty("ADBE Vector Shape - Group");
-            pathProp.name = "Merged_Bubble_Path";
-
-            var initShapeData = computeShapeData(layout.bubbleWidth, layout.bubbleHeight, radiusVal, msgItem.showTail, isSent, tailStyleNum);
-            var myShape = new Shape();
-            myShape.vertices = initShapeData.v;
-            myShape.inTangents = initShapeData.i;
-            myShape.outTangents = initShapeData.o;
-            myShape.closed = true;
-
-            var rawPath = pathProp.property("ADBE Vector Shape");
-            rawPath.setValue(myShape);
-            safeSetExpression(rawPath, PATH_EXPR);
-
-            var fillProp = grpVectors.addProperty("ADBE Vector Graphic - Fill");
-            fillProp.name = "Bubble_Fill";
-            var fillColProp = fillProp.property("ADBE Vector Fill Color");
-            fillColProp.setValue(bubbleCol);
-            safeSetExpression(fillColProp, "try { thisComp.layer('Bubble_Controller').effect('Bubble Color')('Color'); } catch(e) { value; }");
-
-            var shapeTr = shapeLayer.property("ADBE Transform Group");
-            var initAnchor = isSent ? [layout.bubbleWidth, layout.bubbleHeight] : [0, layout.bubbleHeight];
-            var initPos = isSent ? [layout.chatTrackWidth / 2, layout.bubbleHeight / 2] : [-layout.chatTrackWidth / 2, layout.bubbleHeight / 2];
-            shapeTr.property("ADBE Anchor Point").setValue(initAnchor);
-            safeSetExpression(shapeTr.property("ADBE Anchor Point"), BUBBLE_ANCHOR_EXPR);
-            shapeTr.property("ADBE Position").setValue(initPos);
-            safeSetExpression(shapeTr.property("ADBE Position"), BUBBLE_POS_EXPR);
-            safeSetExpression(shapeTr.property("ADBE Scale"), BUBBLE_GROW_EXPR);
-            safeSetExpression(shapeTr.property("ADBE Opacity"), BUBBLE_OPACITY_EXPR);
-
-            // 3. Message_Text Layer
-            var textLayer = comp.layers.addText(layout.wrappedText);
-            textLayer.name = "Message_Text";
-            textLayer.parent = shapeLayer;
-
-            formatTextLayer(
-                textLayer,
-                layout.wrappedText,
-                textSizeVal,
-                textCol,
-                ParagraphJustification.LEFT_JUSTIFY,
-                leadPxVal,
-                fontObj ? fontObj.aeCandidates : null,
-                fontObj ? fontObj.family : null,
-                emojiFontObj ? emojiFontObj.aeCandidates : null,
-                emojiFontObj ? emojiFontObj.family : null
-            );
-            safeSetExpression(textLayer.property("Source Text"), DYNAMIC_WRAP_EXPR);
-
-            var txtTr = textLayer.property("ADBE Transform Group");
-            txtTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
-            txtTr.property("ADBE Position").setValue([padVal, padVal + Math.round(textSizeVal * 0.78), 0]);
-            safeSetExpression(txtTr.property("ADBE Position"), "try { var ctrl = thisComp.layer('Bubble_Controller'); var p = ctrl.effect('Inner Padding')('Slider'); var fs = ctrl.effect('Text Size')('Slider'); [p, p + Math.round(fs * 0.78)]; } catch(e) { value; }");
-            safeSetExpression(txtTr.property("ADBE Opacity"), BUBBLE_OPACITY_EXPR);
-
-            // Add Per-Character Text Animator (Nod, Shake, Blink + Dynamic Text Color)
-            try {
-                var txtPropGroup = textLayer.property("ADBE Text Properties");
-                var animators = txtPropGroup.property("ADBE Text Animators");
-                var anim = animators.addProperty("ADBE Text Animator");
-                anim.name = "Dynamic_Text_FX";
-                var animProps = anim.property("ADBE Text Animator Properties");
-
-                var fillColorAnim = animProps.addProperty("ADBE Text Fill Color");
-                fillColorAnim.setValue(textCol);
-                safeSetExpression(fillColorAnim, "try { thisComp.layer('Bubble_Controller').effect('Text Color')('Color'); } catch(e) { value; }");
-
-                var posAnim = animProps.addProperty("ADBE Text Position 3D");
-                posAnim.setValue([0, 0, 0]);
-                var scaleAnim = animProps.addProperty("ADBE Text Scale 3D");
-                scaleAnim.setValue([100, 100, 100]);
-                var rotAnim = animProps.addProperty("ADBE Text Rotation");
-                rotAnim.setValue(0);
-                var opAnim = animProps.addProperty("ADBE Text Opacity");
-                opAnim.setValue(100);
-
-                var selectors = anim.property("ADBE Text Selectors");
-                var exprSel = selectors.addProperty("ADBE Text Expressible Selector");
-                exprSel.name = "Wave_Expression_Selector";
-                var amountProp = exprSel.property("ADBE Text Expressible Amount");
-
-                posAnim.setValue([1, 1, 0]);
-                safeSetExpression(posAnim, POS_ANIM_EXPR);
-                safeSetExpression(scaleAnim, SCALE_ANIM_EXPR);
-                safeSetExpression(rotAnim, ROT_ANIM_EXPR);
-                safeSetExpression(opAnim, OPACITY_ANIM_EXPR);
-                safeSetExpression(amountProp, "[100, 100, 100];");
-            } catch (eAnim) {}
-
-            // 4. Timecode_Text Layer
-            var timeSize = Math.max(11, Math.round(textSizeVal * 0.50));
-            var timeLayer = comp.layers.addText(msgItem.formattedTimestamp);
-            timeLayer.name = "Timecode_Text";
-            timeLayer.parent = shapeLayer;
-
-            formatTextLayer(
-                timeLayer,
-                msgItem.formattedTimestamp,
-                timeSize,
-                timeCol,
-                ParagraphJustification.RIGHT_JUSTIFY,
-                timeSize,
-                fontObj ? fontObj.aeCandidates : null,
-                fontObj ? fontObj.family : null,
-                emojiFontObj ? emojiFontObj.aeCandidates : null,
-                emojiFontObj ? emojiFontObj.family : null
-            );
-
-            var timeTr = timeLayer.property("ADBE Transform Group");
-            timeTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
-            var statusOffsetInit = (msgItem.showStatus && isSent) ? Math.round(textSizeVal * 1.05) : 0;
-            timeTr.property("ADBE Position").setValue([layout.bubbleWidth - padVal * 0.55 - statusOffsetInit, layout.bubbleHeight - Math.max(6, Math.round(padVal * 0.42)), 0]);
-            safeSetExpression(timeTr.property("ADBE Position"), TIMECODE_POS_EXPR);
-            timeTr.property("ADBE Opacity").setValue(hdr.useTimestamps !== false ? 80 : 0);
-            safeSetExpression(timeTr.property("ADBE Opacity"), TIMECODE_ENTRANCE_EXPR);
-
-            // 5. Status_Check Layer (Standard Text Checkmarks ✓ -> ✓✓)
-            var statSize = Math.max(11, Math.round(textSizeVal * 0.52));
-            var initCheckStr = (statusStyleNum === 2) ? "\u25CB\u2713 \u25CB\u2713" : "\u2713\u2713";
-            var statLayer = comp.layers.addText(initCheckStr);
-            statLayer.name = "Status_Check";
-            statLayer.parent = shapeLayer;
-
-            formatTextLayer(
-                statLayer,
-                initCheckStr,
-                statSize,
-                checkCol,
-                ParagraphJustification.RIGHT_JUSTIFY,
-                statSize,
-                fontObj ? fontObj.aeCandidates : null,
-                fontObj ? fontObj.family : null,
-                emojiFontObj ? emojiFontObj.aeCandidates : null,
-                emojiFontObj ? emojiFontObj.family : null
-            );
-            safeSetExpression(statLayer.property("Source Text"), STATUS_TEXT_EXPR);
-
-            try {
-                var statAnimators = statLayer.property("ADBE Text Properties").property("ADBE Text Animators");
-                var statAnim = statAnimators.addProperty("ADBE Text Animator");
-                statAnim.name = "Read_Receipt_Color";
-                var statFill = statAnim.property("ADBE Text Animator Properties").addProperty("ADBE Text Fill Color");
-                statFill.setValue(checkCol);
-                safeSetExpression(statFill, STATUS_COLOR_EXPR);
-            } catch (eStat) {}
-
-            var statTr = statLayer.property("ADBE Transform Group");
-            statTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
-            statTr.property("ADBE Position").setValue([layout.bubbleWidth - padVal * 0.50, layout.bubbleHeight - Math.max(6, Math.round(padVal * 0.42)), 0]);
-            safeSetExpression(statTr.property("ADBE Position"), STATUS_POS_EXPR);
-            safeSetExpression(statTr.property("ADBE Scale"), STATUS_SCALE_EXPR);
-            statTr.property("ADBE Opacity").setValue((msgItem.showStatus && isSent && statusStyleNum !== 2) ? 95 : 0);
-            safeSetExpression(statTr.property("ADBE Opacity"), STATUS_TEXT_OPACITY_EXPR);
-
-            // 6. Status_RCS_Check Layer (Vector Circled Checkmarks ○✓ -> ○✓ ○✓)
-            var rcsLayer = comp.layers.addShape();
-            rcsLayer.name = "Status_RCS_Check";
-            rcsLayer.parent = shapeLayer;
-
-            var rcsContents = rcsLayer.property("ADBE Root Vectors Group");
-            var rcsLeftGrp = rcsContents.addProperty("ADBE Vector Group");
-            rcsLeftGrp.name = "Left_Badge";
-            var rcsLeftVecs = rcsLeftGrp.property("ADBE Vectors Group");
-            var leftCirclePath = rcsLeftVecs.addProperty("ADBE Vector Shape - Group");
-            safeSetExpression(leftCirclePath.property("ADBE Vector Shape"), RCS_CIRCLE_PATH_EXPR);
-            safeSetExpression(rcsLeftGrp.property("ADBE Vector Transform Group").property("ADBE Vector Position"), RCS_LEFT_CIRCLE_POS_EXPR);
-            var leftTickPath = rcsLeftVecs.addProperty("ADBE Vector Shape - Group");
-            safeSetExpression(leftTickPath.property("ADBE Vector Shape"), RCS_LEFT_TICK_PATH_EXPR);
-            var leftStroke = rcsLeftVecs.addProperty("ADBE Vector Graphic - Stroke");
-            leftStroke.property("ADBE Vector Stroke Width").setValue(1.8);
-            leftStroke.property("ADBE Vector Stroke Color").setValue(timeCol);
-            safeSetExpression(leftStroke.property("ADBE Vector Stroke Color"), STATUS_COLOR_EXPR);
-
-            var rcsRightGrp = rcsContents.addProperty("ADBE Vector Group");
-            rcsRightGrp.name = "Right_Badge";
-            var rcsRightVecs = rcsRightGrp.property("ADBE Vectors Group");
-            var rightCirclePath = rcsRightVecs.addProperty("ADBE Vector Shape - Group");
-            safeSetExpression(rightCirclePath.property("ADBE Vector Shape"), RCS_CIRCLE_PATH_EXPR);
-            safeSetExpression(rcsRightGrp.property("ADBE Vector Transform Group").property("ADBE Vector Position"), RCS_RIGHT_CIRCLE_POS_EXPR);
-            var rightTickPath = rcsRightVecs.addProperty("ADBE Vector Shape - Group");
-            safeSetExpression(rightTickPath.property("ADBE Vector Shape"), RCS_RIGHT_TICK_PATH_EXPR);
-            var rightStroke = rcsRightVecs.addProperty("ADBE Vector Graphic - Stroke");
-            rightStroke.property("ADBE Vector Stroke Width").setValue(1.8);
-            rightStroke.property("ADBE Vector Stroke Color").setValue(timeCol);
-            safeSetExpression(rightStroke.property("ADBE Vector Stroke Color"), STATUS_COLOR_EXPR);
-            safeSetExpression(rcsRightGrp.property("ADBE Vector Transform Group").property("ADBE Vector Opacity"), RCS_RIGHT_OPACITY_EXPR);
-
-            var rcsTr = rcsLayer.property("ADBE Transform Group");
-            rcsTr.property("ADBE Position").setValue([layout.bubbleWidth - padVal * 0.50, layout.bubbleHeight - Math.max(6, Math.round(padVal * 0.42)), 0]);
-            safeSetExpression(rcsTr.property("ADBE Position"), STATUS_POS_EXPR);
-            safeSetExpression(rcsTr.property("ADBE Scale"), STATUS_SCALE_EXPR);
-            rcsTr.property("ADBE Opacity").setValue((msgItem.showStatus && isSent && statusStyleNum === 2) ? 95 : 0);
-            safeSetExpression(rcsTr.property("ADBE Opacity"), STATUS_RCS_OPACITY_EXPR);
-
-            // Order layers top-to-bottom before precomposing
-            ctrlLayer.moveToBeginning();
-            rcsLayer.moveAfter(ctrlLayer);
-            statLayer.moveAfter(rcsLayer);
-            timeLayer.moveAfter(statLayer);
-            textLayer.moveAfter(timeLayer);
-            shapeLayer.moveAfter(textLayer);
-
-            // 7. Precompose the 6 bubble layers into a dedicated precomp
-            var precompLayerLayerIndices = [
-                ctrlLayer.index,
-                rcsLayer.index,
-                statLayer.index,
-                timeLayer.index,
-                textLayer.index,
-                shapeLayer.index
-            ];
-
-            var numStr = (msgItem.index + 1 < 10 ? "0" : "") + (msgItem.index + 1);
-            var randHex = "";
-            var hexChars = "0123456789ABCDEF";
-            for (var rh = 0; rh < 4; rh++) {
-                randHex += hexChars.charAt(Math.floor(Math.random() * 16));
-            }
-            var preCompName = "bubble_" + numStr + "_" + randHex;
-
-            try {
-                var preComp = comp.layers.precompose(precompLayerLayerIndices, preCompName, true);
-                var preCompLayer = getLayer(comp, preCompName);
-                if (preCompLayer && scrollCtrlLayer) {
-                    preCompLayer.parent = scrollCtrlLayer;
-                    preCompLayer.label = isSent ? 9 : 11;
-                    var pcTr = preCompLayer.property("ADBE Transform Group");
-                    pcTr.property("ADBE Anchor Point").setValue([preComp.width / 2, preComp.height / 2, 0]);
-                    pcTr.property("ADBE Position").setValue([0, bubbleCenterY, 0]);
-                    safeSetExpression(pcTr.property("ADBE Opacity"), buildBubbleOpacityExpr(layout.bubbleHeight, layout.bubbleWidth));
-                }
-            } catch (ePre) {}
-
-            return layout;
-        }
-
-        function getCompLayerCount(comp) {
-            if (!comp) return 0;
-            if (typeof comp.numLayers === "number") return comp.numLayers;
-            if (comp.layers && typeof comp.layers.length === "number") return comp.layers.length;
-            return 0;
-        }
-
-        function removeExistingChatRig(comp) {
-            try {
-                var count = getCompLayerCount(comp);
-                for (var i = count; i >= 1; i--) {
-                    var lyr = getLayer(comp, i);
-                    var nm = (lyr && lyr.name) ? lyr.name : "";
-                    if (
-                        nm === "Chat_Master_Controller" ||
-                        nm === "Chat_Scroll_Controller" ||
-                        nm === "Chat_Screen_BG" ||
-                        nm.indexOf("bubble_") === 0
-                    ) {
-                        try { lyr.remove(); } catch (eRem) {}
-                    }
-                }
+                var cf = getConversationFolder();
+                if (cf && typeof cf.execute === "function") cf.execute();
             } catch (e) {}
-        }
-
-        function buildScriptedChat(replaceExistingInComp) {
-            var entry = getCurrentConversationEntry();
-            if (!entry || !entry.data) {
-                alert("Please select a valid conversation .JSON from the pull-down first.");
+        };
+        btnSaveHdr.onClick = function () {
+            var entry = conversationList[getDropdownIdx(ddConv)];
+            if (!entry || !entry.fileObj) {
+                alert("Built-in demo conversations cannot be overwritten in-place. Place a .json file in /conversation/ to save.");
                 return;
             }
+            try {
+                var hdr = collectHeaderFromUI();
+                var d = entry.data;
+                d.header.title = hdr.title;
+                d.header.preset = hdr.preset;
+                d.header.showTimestamps = hdr.showTimestamps;
+                d.header.initialTimestamp = hdr.initialTimestamp;
+                d.header.timeFormat = hdr.timeFormat;
+                d.header.realDelayBetweenBubbles = hdr.realDelayBetweenBubbles;
+                d.header.fakeDelayBetweenBubbles = hdr.fakeDelayBetweenBubbles;
+                d.header.showReactions = hdr.showReactions;
+                d.header.reactionDelay = hdr.reactionDelay;
+                d.header.seed = hdr.seed;
+                entry.fileObj.encoding = "UTF-8";
+                if (entry.fileObj.open("w")) {
+                    entry.fileObj.write(JSONSafe.stringify(d, true));
+                    entry.fileObj.close();
+                }
+            } catch (eSave) { alert("Error saving JSON: " + eSave); }
+        };
+        btnShuffleSeed.onClick = function () {
+            inpSeed.text = String(generateRandomSeedNumber(parseInt(inpSeed.text, 10)));
+        };
 
+        btnLnkComic.onClick   = function () { openExternalUrl(COMIC_BUBBLE_URL); };
+        btnLnkPrecomp.onClick = function () { openExternalUrl(PRECOMP_URL); };
+        btnLnkAlign.onClick   = function () { openExternalUrl(ALIGN_URL); };
+        btnLnkEmojis.onClick  = function () { openExternalUrl(EMOJIS_URL); };
+        btnLnkWrap.onClick    = function () { openExternalUrl(WRAP_URL); };
+        btnLnkDemo.onClick    = function () { openExternalUrl(LIVE_DEMO_URL); };
+
+        btnRemove.onClick = function () {
+            var comp = app.project.activeItem;
+            if (!comp || !(comp instanceof CompItem)) return;
+            app.beginUndoGroup("Remove Scripted Comic Chat");
+            removeExistingChatRig(comp);
+            app.endUndoGroup();
+        };
+
+        btnGenerate.onClick = function () {
+            var entry = conversationList[getDropdownIdx(ddConv)];
+            if (!entry) {
+                alert("Please select a conversation .JSON first.");
+                return;
+            }
             var hdr = collectHeaderFromUI();
             var schedule = computeConversationSchedule(entry.data, hdr);
             if (schedule.length === 0) {
@@ -3993,213 +3345,128 @@
                 return;
             }
 
-            // Calculate total required composition duration
             var lastItem = schedule[schedule.length - 1];
-            var totalTimelineNeeded = lastItem.startTime + calculateReadDuration(lastItem.text) + 2.5;
+            var totalTimelineNeeded = lastItem.startTime + 4.5;
 
             var comp = app.project.activeItem;
             if (!comp || !(comp instanceof CompItem)) {
-                var compW = Math.max(1920, (hdr.screenWidth || 540) + 120);
-                var compH = Math.max(1080, (hdr.screenHeight || 940) + 120);
-                var compDur = Math.max(12, Math.ceil(totalTimelineNeeded));
-                comp = app.project.items.addComp("Scripted_Chat_Comp", compW, compH, 1.0, compDur, 30);
+                var cw = Math.max(1920, hdr.screenWidth + 160);
+                var ch = Math.max(1080, hdr.screenHeight + 160);
+                comp = app.project.items.addComp("Scripted_Comic_Chat_Comp", cw, ch, 1.0, Math.max(12, Math.ceil(totalTimelineNeeded)), 30);
                 comp.openInViewer();
-            } else {
-                if (comp.duration < totalTimelineNeeded) {
-                    try { comp.duration = Math.ceil(totalTimelineNeeded); } catch (eDur) {}
-                }
+            } else if (comp.duration < totalTimelineNeeded) {
+                try { comp.duration = Math.ceil(totalTimelineNeeded); } catch (eD) {}
             }
 
-            app.beginUndoGroup("Generate Scripted Chat Conversation");
-
+            app.beginUndoGroup("Generate Scripted Comic Chat");
             try {
-                if (replaceExistingInComp) {
-                    removeExistingChatRig(comp);
-                }
+                if (chkReplace.value) removeExistingChatRig(comp);
 
-                // Resolve Platform, Font, and Emoji Font
-                var platName = hdr.platform || "Android RCS";
-                var platObj = PLATFORMS[platName] || PLATFORMS["Android RCS"] || PLATFORMS[platformKeys[0]];
-                var fontObj = FONTS[0];
-                for (var fi = 0; fi < FONTS.length; fi++) {
-                    if (FONTS[fi].name === hdr.font || FONTS[fi].name.indexOf(hdr.font) === 0) {
-                        fontObj = FONTS[fi];
-                        break;
-                    }
-                }
-                var emojiFontObj = EMOJI_FONTS[0];
-                for (var ei = 0; ei < EMOJI_FONTS.length; ei++) {
-                    if (EMOJI_FONTS[ei].name === hdr.emojiFont || EMOJI_FONTS[ei].name.indexOf(hdr.emojiFont) === 0) {
-                        emojiFontObj = EMOJI_FONTS[ei];
-                        break;
-                    }
-                }
+                var fontObj = FONTS[getDropdownIdx(ddFont)] || FONTS[0];
+                var emojiFontObj = EMOJI_FONTS[getDropdownIdx(ddEmojiFont)] || EMOJI_FONTS[0];
 
-                var screenW = hdr.screenWidth || 540;
-                var screenH = hdr.screenHeight || 940;
-                var screenPad = hdr.screenInnerPadding !== undefined ? hdr.screenInnerPadding : 28;
-                var screenRad = hdr.screenCornerRadius !== undefined ? hdr.screenCornerRadius : 44;
-                var bubbleGap = hdr.bubbleGap !== undefined ? hdr.bubbleGap : 14;
+                var screenW = hdr.screenWidth;
+                var screenH = hdr.screenHeight;
+                var screenPad = hdr.screenInnerPadding;
+                var trackW = Math.max(120, screenW - 2 * screenPad);
 
-                // 1. Create Chat_Master_Controller (Null at center of composition)
+                // 1. Chat_Master_Controller
                 var masterCtrl = comp.layers.addNull();
                 masterCtrl.name = "Chat_Master_Controller";
-                masterCtrl.label = 10; // Purple
+                masterCtrl.label = 10;
                 var mTr = masterCtrl.property("ADBE Transform Group");
                 mTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
                 mTr.property("ADBE Position").setValue([comp.width / 2, comp.height / 2, 0]);
 
                 var mFx = masterCtrl.property("ADBE Effect Parade");
-                addControl(mFx, "ADBE Checkbox Control", "Show Chat Screen",            hdr.screenVisible !== false ? 1 : 0);
-                addControl(mFx, "ADBE Checkbox Control", "Use Screen as Mask",         hdr.useScreenAsMask !== false ? 1 : 0);
-                addControl(mFx, "ADBE Slider Control",   "Screen Opacity",              hdr.screenOpacity !== undefined ? hdr.screenOpacity : 100);
+                addControl(mFx, "ADBE Checkbox Control", "Show Chat Screen",            hdr.screenVisible ? 1 : 0);
+                addControl(mFx, "ADBE Checkbox Control", "Use Screen as Mask",         hdr.useScreenAsMask ? 1 : 0);
+                addControl(mFx, "ADBE Slider Control",   "Screen Opacity",              hdr.screenOpacity);
                 addControl(mFx, "ADBE Slider Control",   "Screen Width",                screenW);
                 addControl(mFx, "ADBE Slider Control",   "Screen Height",               screenH);
                 addControl(mFx, "ADBE Slider Control",   "Screen Inner Padding",        screenPad);
-                addControl(mFx, "ADBE Slider Control",   "Screen Corner Radius",        screenRad);
+                addControl(mFx, "ADBE Slider Control",   "Screen Corner Radius",        hdr.screenCornerRadius);
                 addControl(mFx, "ADBE Color Control",    "Screen Background Color",     stateColors.screenBg);
-                addControl(mFx, "ADBE Checkbox Control", "Auto Scroll on Overflow",     hdr.autoScroll !== false ? 1 : 0);
-                addControl(mFx, "ADBE Checkbox Control", "Clip Bubbles Outside Screen", hdr.clipToScreen !== false ? 1 : 0);
-                addControl(mFx, "ADBE Slider Control",   "Scroll Smoothness (frames)",  hdr.scrollSmoothnessFrames || 12);
+                addControl(mFx, "ADBE Checkbox Control", "Auto Scroll on Overflow",     hdr.autoScroll ? 1 : 0);
+                addControl(mFx, "ADBE Checkbox Control", "Clip Bubbles Outside Screen", hdr.clipToScreen ? 1 : 0);
+                addControl(mFx, "ADBE Slider Control",   "Scroll Smoothness (frames)",  hdr.scrollSmoothnessFrames);
                 addControl(mFx, "ADBE Slider Control",   "Manual Scroll Offset Y",      0);
-                addControl(mFx, "ADBE Slider Control",   "Real Delay (s)",              hdr.realDelayBetweenBubbles || 1.0);
-                addControl(mFx, "ADBE Slider Control",   "Bubble Vertical Gap",         bubbleGap);
 
-                // 2. Create Chat_Screen_BG (Parametric Rounded Rectangle Shape Layer)
+                // 2. Chat_Screen_BG
                 var screenLayer = comp.layers.addShape();
                 screenLayer.name = "Chat_Screen_BG";
-                screenLayer.label = 14; // Cyan
+                screenLayer.label = 14;
                 screenLayer.parent = masterCtrl;
+                var scrVecs = screenLayer.property("ADBE Root Vectors Group").addProperty("ADBE Vector Group").property("ADBE Vectors Group");
+                var scrPath = scrVecs.addProperty("ADBE Vector Shape - Group").property("ADBE Vector Shape");
+                var scrData = computeScreenRectData(screenW, screenH, hdr.screenCornerRadius);
+                var scrShape = new ShapeClass();
+                scrShape.vertices = scrData.v; scrShape.inTangents = scrData.i; scrShape.outTangents = scrData.o; scrShape.closed = true;
+                scrPath.setValue(scrShape);
+                safeSetExpression(scrPath, SCREEN_PATH_EXPR);
 
-                var scrContents = screenLayer.property("ADBE Root Vectors Group");
-                var scrGrp = scrContents.addProperty("ADBE Vector Group");
-                scrGrp.name = "Screen_Rect_Geometry";
-                var scrVecs = scrGrp.property("ADBE Vectors Group");
-                var scrPathGrp = scrVecs.addProperty("ADBE Vector Shape - Group");
-                scrPathGrp.name = "Screen_Rounded_Path";
-
-                var scrInitData = computeScreenRectData(screenW, screenH, screenRad);
-                var scrShape = new Shape();
-                scrShape.vertices = scrInitData.v;
-                scrShape.inTangents = scrInitData.i;
-                scrShape.outTangents = scrInitData.o;
-                scrShape.closed = true;
-
-                var scrRawPath = scrPathGrp.property("ADBE Vector Shape");
-                scrRawPath.setValue(scrShape);
-                safeSetExpression(scrRawPath, SCREEN_PATH_EXPR);
-
-                var scrFill = scrVecs.addProperty("ADBE Vector Graphic - Fill");
-                scrFill.name = "Screen_Fill";
-                var scrFillCol = scrFill.property("ADBE Vector Fill Color");
+                var scrFillCol = scrVecs.addProperty("ADBE Vector Graphic - Fill").property("ADBE Vector Fill Color");
                 scrFillCol.setValue(stateColors.screenBg);
                 safeSetExpression(scrFillCol, "try { thisComp.layer('Chat_Master_Controller').effect('Screen Background Color')('Color'); } catch(e) { value; }");
 
                 var scrTr = screenLayer.property("ADBE Transform Group");
-                scrTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
                 scrTr.property("ADBE Position").setValue([0, 0, 0]);
-                scrTr.property("ADBE Opacity").setValue(hdr.screenVisible !== false ? (hdr.screenOpacity !== undefined ? hdr.screenOpacity : 100) : 0);
+                scrTr.property("ADBE Opacity").setValue(hdr.screenVisible ? hdr.screenOpacity : 0);
                 safeSetExpression(scrTr.property("ADBE Opacity"), SCREEN_OPACITY_EXPR);
 
-                // 3. Create Chat_Scroll_Controller (Null parented to Chat_Master_Controller)
+                // 3. Chat_Scroll_Controller
                 var scrollCtrl = comp.layers.addNull();
                 scrollCtrl.name = "Chat_Scroll_Controller";
-                scrollCtrl.label = 13; // Yellow
+                scrollCtrl.label = 13;
                 scrollCtrl.parent = masterCtrl;
                 var scTr = scrollCtrl.property("ADBE Transform Group");
-                scTr.property("ADBE Anchor Point").setValue([0, 0, 0]);
                 scTr.property("ADBE Position").setValue([0, 0, 0]);
 
-                // 4. Generate Each Bubble Precomp and Stack Vertically inside Screen Inner Area
-                var currentTopRelScreenTop = 0; // Measured relative to top inner padding edge (-screenH/2 + screenPad)
+                // 4. Generate Comic Bubbles + Reactions
+                var currentTopRelScreenTop = 0;
                 var scrollMeta = [];
-
                 for (var bi = 0; bi < schedule.length; bi++) {
                     var msgItem = schedule[bi];
-                    var isSent = (msgItem.direction === "sent");
-                    var previewLayout = computeBubbleLayout(msgItem.text, hdr, msgItem.showTail, msgItem.showStatus, isSent, msgItem.textWrap);
-
-                    var bubbleH = previewLayout.bubbleHeight;
-                    var bubbleCenterY = (-screenH / 2) + screenPad + currentTopRelScreenTop + (bubbleH / 2);
-                    var bottomEdgeRelTop = currentTopRelScreenTop + bubbleH;
-
-                    createSingleBubbleLayersAndPrecomp(
-                        comp,
-                        msgItem,
-                        hdr,
-                        platObj,
-                        fontObj,
-                        emojiFontObj,
-                        bubbleCenterY,
-                        scrollCtrl
-                    );
-
-                    scrollMeta.push({
-                        startTime: msgItem.startTime,
-                        bottomEdgeRelTop: bottomEdgeRelTop
-                    });
-
-                    currentTopRelScreenTop += bubbleH + bubbleGap;
+                    var res = createComicChatBubblePrecomp(comp, msgItem, hdr, fontObj, emojiFontObj, stateColors, trackW, scrollCtrl);
+                    var yCenter = (-screenH * 0.5) + screenPad + currentTopRelScreenTop + res.topExt;
+                    if (res.preCompLayer) {
+                        res.preCompLayer.property("ADBE Transform Group").property("ADBE Position").setValue([res.xPos, yCenter, 0]);
+                    }
+                    var bottomEdgeRelTop = currentTopRelScreenTop + res.visualH;
+                    scrollMeta.push({ startTime: msgItem.startTime, bottomEdgeRelTop: bottomEdgeRelTop });
+                    currentTopRelScreenTop += res.visualH + hdr.bubbleGap;
                 }
 
-                // 5. Bind Auto-Scroll Expression to Chat_Scroll_Controller Position
-                var scrollExpr = buildScrollControllerExpr(scrollMeta);
-                safeSetExpression(scTr.property("ADBE Position"), scrollExpr);
+                safeSetExpression(scTr.property("ADBE Position"), buildScrollControllerExpr(scrollMeta));
 
-                // 6. Keep Master Controller & Scroll Controller at Top, Screen BG at Bottom
                 try {
                     masterCtrl.moveToBeginning();
                     scrollCtrl.moveAfter(masterCtrl);
                     screenLayer.moveToEnd();
-                } catch (eOrder) {}
+                } catch (eOrd) {}
 
-                // Select Master Controller so user immediately sees Effect Controls
-                var totalLayersNow = getCompLayerCount(comp);
-                for (var s = 1; s <= totalLayersNow; s++) {
-                    var sl = getLayer(comp, s);
-                    if (sl) sl.selected = false;
-                }
-                masterCtrl.selected = true;
-
-            } catch (err) {
-                alert("Error generating scripted chat:\n" + err.toString() + " (Line: " + (err.line || "?") + ")");
-            } finally {
-                app.endUndoGroup();
+                // In AE_JS_builder live demo, jump playhead to end of conversation so all bubbles, text & reactions are visible
+                try {
+                    if (typeof window !== "undefined" && window.aeRenderer && window.aeRenderer.comp) {
+                        var previewT = lastItem.startTime + 1.2;
+                        window.aeRenderer.comp.time = previewT;
+                        if (typeof window.aeRenderer.render === "function") {
+                            window.aeRenderer.render();
+                        }
+                    }
+                } catch (ePrev) {}
+            } catch (eGen) {
+                alert("Error generating comic chat: " + eGen.toString());
             }
-        }
-
-        // Check if active comp already has a Chat_Master_Controller to toggle button label
-        function checkSelectionState() {
-            var comp = (app && app.project) ? app.project.activeItem : null;
-            if (comp && (comp instanceof CompItem)) {
-                var master = findLayerByName(comp, "Chat_Master_Controller");
-                if (master) {
-                    btnGenerate.text = "Update / Rebuild Scripted Chat";
-                    return true;
-                }
-            }
-            btnGenerate.text = "Generate Scripted Chat";
-            return false;
-        }
-
-        win.onActivate = function () {
-            checkSelectionState();
+            app.endUndoGroup();
         };
 
-        btnGenerate.onClick = function () {
-            var hasExisting = checkSelectionState();
-            buildScriptedChat(hasExisting);
-            checkSelectionState();
-        };
-
-        win.onResizing = win.onResize = function () {
-            this.layout.resize();
-        };
-
-        win.layout.layout(true);
+        win.onResizing = win.onResize = function () { this.layout.resize(); };
         if (win instanceof Window) {
             win.center();
             win.show();
+        } else {
+            win.layout.layout(true);
         }
         return win;
     }

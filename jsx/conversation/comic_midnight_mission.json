@@ -1,0 +1,165 @@
+{
+  "$schema": "./conversation_schema.json",
+  "version": "2.0",
+  "header": {
+    "title": "Midnight Studio Whisper (Dark Comic Demo)",
+    "contactName": "Nora Vance",
+    "contactStatus": "Stealth Channel",
+    "preset": "Whisper & Ink",
+    "theme": "dark",
+    "initialTimestamp": "23:54",
+    "timeFormat": "24h",
+    "showTimestamps": true,
+    "realDelayBetweenBubbles": 1.0,
+    "fakeDelayBetweenBubbles": "+00:01",
+    "showReactions": true,
+    "reactionDelay": 0.45,
+    "seed": 91034,
+    "typography": {
+      "fontFamily": "Inter",
+      "emojiFont": "Auto (Preset Default)",
+      "textWrap": "pretty",
+      "maxBubbleWidth": 320,
+      "textSize": 20,
+      "leadingPercent": 110,
+      "bubbleGap": 24
+    },
+    "balloon": {
+      "geometry": "wobbly",
+      "padX": 24,
+      "padY": 16,
+      "cornerRadius": 20,
+      "electricPoint": 58,
+      "electricSkew": -22,
+      "cloudPuffs": 12,
+      "cloudDepth": 42,
+      "cloudWidthRand": 20,
+      "spikeCount": 16,
+      "spikeDepth": 75,
+      "spikeWidthRand": 25,
+      "wobblyWaves": 8,
+      "wobblyDepth": 14,
+      "wobblyWidthRand": 65,
+      "tailStyle": "curved_triangle",
+      "tailLength": 36,
+      "tailStartWidth": 2.2,
+      "tailAngle": 10,
+      "tailCurve": 40,
+      "smartGroupTails": false
+    },
+    "appearance": {
+      "fillEnabled": true,
+      "fillOpacity": 100,
+      "strokeStyle": "solid",
+      "strokeWidth": 3.5,
+      "strokeMinWidth": 2,
+      "strokeMaxWidth": 6,
+      "dotGap": 12,
+      "colors": {
+        "sentFill": "#1E1B4B",
+        "sentStroke": "#38BDF8",
+        "sentText": "#F8FAFC",
+        "sentTime": "#7DD3FC",
+        "receivedFill": "#111827",
+        "receivedStroke": "#F472B6",
+        "receivedText": "#F8FAFC",
+        "receivedTime": "#F9A8D4",
+        "reactionFill": "#1E293B",
+        "reactionStroke": "#38BDF8"
+      }
+    },
+    "screen": {
+      "visible": true,
+      "opacity": 100,
+      "width": 460,
+      "height": 820,
+      "innerPadding": 24,
+      "backgroundColor": "#0B0F19",
+      "cornerRadius": 36,
+      "autoScroll": true,
+      "clipOverflow": true,
+      "useScreenAsMask": true,
+      "scrollDurationFrames": 8
+    },
+    "animation": {
+      "animStyle": "sparse_dotted",
+      "enableIn": true,
+      "inTime": 0.45,
+      "enableOut": false,
+      "outTime": 0.45,
+      "readTime": 2.0,
+      "linkReadTime": true,
+      "secPer25": 1.2,
+      "textAnimationEffect": "none"
+    }
+  },
+  "messages": [
+    {
+      "id": "mid_01",
+      "type": "received",
+      "text": "psst... are the render nodes still awake? 🤫",
+      "realDelay": 0.3,
+      "balloon": {
+        "geometry": "rounded",
+        "strokeStyle": "dotted",
+        "tailStyle": "clouds"
+      },
+      "reactions": [
+        { "emoji": "👀", "count": 1, "delay": 0.4 }
+      ]
+    },
+    {
+      "id": "mid_02",
+      "type": "sent",
+      "text": "All 4 GPUs humming quietly at 62°C. Last shot finishes in 90 seconds!",
+      "realDelay": 1.2,
+      "timestamp": "+00:01",
+      "balloon": {
+        "geometry": "blocky",
+        "tailStyle": "curved_triangle",
+        "animStyle": "bloat"
+      },
+      "reactions": [
+        { "emoji": "🚀", "count": 2, "delay": 0.45 }
+      ]
+    },
+    {
+      "id": "mid_03",
+      "type": "received",
+      "text": "Wait... did we actually pull off a zero-bug midnight launch?!",
+      "realDelay": 1.5,
+      "timestamp": "+00:02",
+      "textEffect": "shake",
+      "balloon": {
+        "geometry": "electric",
+        "tailStyle": "lightning",
+        "animStyle": "rovi"
+      },
+      "reactions": [
+        { "emoji": "🤞", "count": 1, "delay": 0.35 },
+        { "emoji": "☕", "count": 2, "delay": 0.55 }
+      ]
+    },
+    {
+      "id": "mid_04",
+      "type": "sent",
+      "text": "100% green across every comp. Uploading the master reel now! ✨",
+      "realDelay": 1.1,
+      "timestamp": "+00:01",
+      "textEffect": "nod",
+      "reactions": [
+        { "emoji": "🔥", "count": 3, "delay": 0.4 }
+      ]
+    },
+    {
+      "id": "mid_05",
+      "type": "received",
+      "text": "Legend. Get some sleep — espresso is on me tomorrow morning! ☕🌙",
+      "realDelay": 1.3,
+      "timestamp": "+00:02",
+      "reactions": [
+        { "emoji": "❤️", "count": 1, "delay": 0.4 }
+      ]
+    }
+  ]
+}

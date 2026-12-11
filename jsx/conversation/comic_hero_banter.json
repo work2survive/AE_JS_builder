@@ -1,0 +1,192 @@
+{
+  "$schema": "./conversation_schema.json",
+  "version": "2.0",
+  "header": {
+    "title": "Hero Banter & Rooftop Rescue (Comic Showcase)",
+    "contactName": "Captain Volt",
+    "contactStatus": "Hero Comms",
+    "preset": "Manga Shout & Thought",
+    "theme": "light",
+    "initialTimestamp": "16:40",
+    "timeFormat": "24h",
+    "showTimestamps": true,
+    "realDelayBetweenBubbles": 1.0,
+    "fakeDelayBetweenBubbles": "+00:01",
+    "showReactions": true,
+    "reactionDelay": 0.45,
+    "seed": 77421,
+    "typography": {
+      "fontFamily": "Roboto (Google / Android)",
+      "emojiFont": "Auto (Preset Default)",
+      "textWrap": "pretty",
+      "maxBubbleWidth": 320,
+      "textSize": 20,
+      "leadingPercent": 110,
+      "bubbleGap": 26
+    },
+    "balloon": {
+      "geometry": "rounded",
+      "padX": 26,
+      "padY": 18,
+      "cornerRadius": 22,
+      "electricPoint": 58,
+      "electricSkew": -22,
+      "cloudPuffs": 12,
+      "cloudDepth": 42,
+      "cloudWidthRand": 20,
+      "spikeCount": 16,
+      "spikeDepth": 75,
+      "spikeWidthRand": 25,
+      "wobblyWaves": 0,
+      "wobblyDepth": 0,
+      "wobblyWidthRand": 65,
+      "tailStyle": "curved_triangle",
+      "tailLength": 38,
+      "tailStartWidth": 2.4,
+      "tailAngle": 10,
+      "tailCurve": 45,
+      "smartGroupTails": false
+    },
+    "appearance": {
+      "fillEnabled": true,
+      "fillOpacity": 100,
+      "strokeStyle": "variable",
+      "strokeWidth": 4.5,
+      "strokeMinWidth": 2,
+      "strokeMaxWidth": 7.5,
+      "dotGap": 12,
+      "colors": {
+        "sentFill": "#FFE066",
+        "sentStroke": "#0F172A",
+        "sentText": "#0F172A",
+        "sentTime": "#78350F",
+        "receivedFill": "#FFFFFF",
+        "receivedStroke": "#0F172A",
+        "receivedText": "#0F172A",
+        "receivedTime": "#475569",
+        "reactionFill": "#FEF08A",
+        "reactionStroke": "#0F172A"
+      }
+    },
+    "screen": {
+      "visible": true,
+      "opacity": 100,
+      "width": 460,
+      "height": 820,
+      "innerPadding": 24,
+      "backgroundColor": "#FFFDF5",
+      "cornerRadius": 36,
+      "autoScroll": true,
+      "clipOverflow": true,
+      "useScreenAsMask": true,
+      "scrollDurationFrames": 8
+    },
+    "animation": {
+      "animStyle": "clementine",
+      "enableIn": true,
+      "inTime": 0.45,
+      "enableOut": false,
+      "outTime": 0.45,
+      "readTime": 2.0,
+      "linkReadTime": true,
+      "secPer25": 1.2,
+      "textAnimationEffect": "none"
+    }
+  },
+  "messages": [
+    {
+      "id": "hero_01",
+      "type": "received",
+      "text": "Uh oh... Doctor Static just shorted out the downtown grid! ⚡",
+      "realDelay": 0.3,
+      "balloon": {
+        "geometry": "electric",
+        "tailStyle": "lightning",
+        "fillColor": "#E0F2FE"
+      },
+      "reactions": [
+        { "emoji": "😱", "count": 1, "delay": 0.4 }
+      ]
+    },
+    {
+      "id": "hero_02",
+      "type": "sent",
+      "text": "WATCH OUT ABOVE!! Incoming mega-drone!! 💥",
+      "realDelay": 1.1,
+      "timestamp": "+00:01",
+      "textEffect": "shake",
+      "balloon": {
+        "geometry": "explosion",
+        "tailStyle": "triangle",
+        "spikeCount": 16,
+        "spikeDepth": 70,
+        "fillColor": "#FCA5A5",
+        "animStyle": "rovi"
+      },
+      "reactions": [
+        { "emoji": "💥", "count": 2, "delay": 0.45 },
+        { "emoji": "🔥", "count": 1, "delay": 0.65 }
+      ]
+    },
+    {
+      "id": "hero_03",
+      "type": "received",
+      "text": "Wait... did I remember to turn off the toaster before flying out? 🤔",
+      "realDelay": 1.4,
+      "timestamp": "+00:01",
+      "balloon": {
+        "geometry": "cloud",
+        "tailStyle": "clouds",
+        "cloudPuffs": 12,
+        "cloudDepth": 42,
+        "fillColor": "#F8FAFC"
+      },
+      "reactions": [
+        { "emoji": "😂", "count": 3, "delay": 0.5 }
+      ]
+    },
+    {
+      "id": "hero_04",
+      "type": "sent",
+      "text": "Focus, Volt! Left flank is wide open — hit the relay switch!",
+      "realDelay": 1.2,
+      "timestamp": "+00:01",
+      "balloon": {
+        "geometry": "rounded",
+        "tailStyle": "curved_triangle"
+      }
+    },
+    {
+      "id": "hero_05",
+      "type": "received",
+      "text": "ZAP! Grid's back online and the drone is toast! ⚡😎",
+      "realDelay": 1.5,
+      "timestamp": "+00:02",
+      "textEffect": "nod",
+      "balloon": {
+        "geometry": "electric",
+        "tailStyle": "lightning",
+        "fillColor": "#DCFCE7"
+      },
+      "reactions": [
+        { "emoji": "⚡", "count": 2, "delay": 0.35 },
+        { "emoji": "🎉", "count": 1, "delay": 0.55 }
+      ]
+    },
+    {
+      "id": "hero_06",
+      "type": "sent",
+      "text": "BOOM! Cleanest save all week. Tacos on me tonight! 🌮🙌",
+      "realDelay": 1.1,
+      "timestamp": "+00:01",
+      "balloon": {
+        "geometry": "bubble_lines",
+        "tailStyle": "curved_triangle"
+      },
+      "reactions": [
+        { "emoji": "❤️", "count": 1, "delay": 0.4 },
+        { "emoji": "🌮", "count": 2, "delay": 0.6 }
+      ]
+    }
+  ]
+}
